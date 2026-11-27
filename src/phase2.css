@@ -1,0 +1,84 @@
+.upcoming {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.upcoming:hover {
+  background: #f8fbf8;
+}
+.upcoming > span:last-child {
+  display: block;
+  min-width: 0;
+}
+.upcoming strong,
+.upcoming small {
+  display: block;
+}
+.task-delete {
+  background: none;
+  border: 0;
+  color: #9caaa2;
+  font-size: 20px;
+  padding: 2px 8px;
+}
+.task-delete:hover {
+  color: #be5b55;
+}
+.task-row input[type="checkbox"] {
+  flex-shrink: 0;
+}
+.task-row span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-row small {
+  white-space: nowrap;
+}
+.task-edit-button {
+  border: 0;
+  background: none;
+  color: #087d67;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px;
+}
+.task-edit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid #edf1ec;
+}
+.task-edit input:first-child {
+  flex: 1;
+  min-width: 170px;
+}
+.task-edit input[type="datetime-local"] {
+  max-width: 190px;
+}
+.task-edit > div {
+  display: flex;
+  gap: 8px;
+}
+.task-edit button {
+  padding: 8px 11px;
+  font-size: 12px;
+}
+@media (max-width: 650px) {
+  .task-row {
+    flex-wrap: wrap;
+  }
+  .task-row span {
+    flex-basis: 60%;
+  }
+  .task-row small {
+    flex-basis: 100%;
+    padding-left: 25px;
+  }
+  .task-edit input {
+    width: 100%;
+    max-width: none !important;
+  }
+}

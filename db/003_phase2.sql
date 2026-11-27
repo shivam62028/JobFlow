@@ -1,0 +1,12 @@
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS url_key text;
+UPDATE applications SET url_key=lower(regexp_replace(split_part(url,'#',1),'/$','')) WHERE url IS NOT NULL AND url_key IS NULL;
+CREATE INDEX IF NOT EXISTS applications_user_url_key_idx ON applications(user_id,url_key) WHERE url_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS applications_user_company_role_idx ON applications(user_id,lower(company),lower(role));
+ALTER TABLE users ADD COLUMN IF NOT EXISTS reminder_email_enabled boolean NOT NULL DEFAULT false;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone text NOT NULL DEFAULT 'UTC';
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS reminder_sent_at timestamptz;
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS reminder_claimed_at timestamptz;
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS deadline_reminder_sent_at timestamptz;
+ALTER TABLE applications ADD COLUMN IF NOT EXISTS deadline_reminder_claimed_at timestamptz;
+CREATE INDEX IF NOT EXISTS tasks_reminder_idx ON tasks(due_at) WHERE done=false AND reminder_sent_at IS NULL;
+CREATE INDEX IF NOT EXISTS applications_deadline_reminder_idx ON applications(deadline) WHERE deadline IS NOT NULL AND deadline_reminder_sent_at IS NULL;

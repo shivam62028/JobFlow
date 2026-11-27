@@ -1,0 +1,86 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: jobflow
+      POSTGRES_USER: jobflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jobflow -d jobflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  migrate:
+    image: ${JOBFLOW_IMAGE:-jobflow:local}
+    build: .
+    command: ["node", "scripts/migrate.mjs"]
+    environment:
+      DATABASE_URL: postgres://jobflow:${POSTGRES_PASSWORD}@db:5432/jobflow
+    depends_on:
+      db:
+        condition: service_healthy
+  app:
+    image: ${JOBFLOW_IMAGE:-jobflow:local}
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://jobflow:${POSTGRES_PASSWORD}@db:5432/jobflow
+      APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
+      NODE_ENV: production
+      TRUST_PROXY: "1"
+      SMTP_HOST: ${SMTP_HOST:?Set SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:?Set SMTP_USER}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:?Set SMTP_PASSWORD}
+      MAIL_FROM: ${MAIL_FROM:?Set MAIL_FROM}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  reminders:
+    image: ${JOBFLOW_IMAGE:-jobflow:local}
+    build: .
+    restart: unless-stopped
+    command: ["node", "build/server/reminder-worker.js"]
+    environment:
+      DATABASE_URL: postgres://jobflow:${POSTGRES_PASSWORD}@db:5432/jobflow
+      APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
+      SMTP_HOST: ${SMTP_HOST:?Set SMTP_HOST}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:?Set SMTP_USER}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:?Set SMTP_PASSWORD}
+      MAIL_FROM: ${MAIL_FROM:?Set MAIL_FROM}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  maintenance:
+    image: ${JOBFLOW_IMAGE:-jobflow:local}
+    build: .
+    profiles: ["ops"]
+    command: ["node", "scripts/cleanup.mjs"]
+    environment:
+      DATABASE_URL: postgres://jobflow:${POSTGRES_PASSWORD}@db:5432/jobflow
+    depends_on:
+      db:
+        condition: service_healthy
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,429 @@
+import { beforeAll, afterAll, describe, it, expect } from "vitest";
+import request from "supertest";
+import { randomUUID, createHash } from "node:crypto";
+import type { Express } from "express";
+let app: Express;
+let pool: typeof import("../server/db.js").pool;
+const origin = "http://localhost:5173";
+const post = (
+  agent: ReturnType<typeof request.agent>,
+  path: string,
+  data: unknown,
+) =>
+  agent
+    .post("/api" + path)
+    .set("Origin", origin)
+    .send(data);
+beforeAll(async () => {
+  process.env.APP_ORIGIN = origin;
+  process.env.NODE_ENV = "test";
+  process.env.SMTP_HOST = "localhost";
+  process.env.SMTP_PORT = "2525";
+  process.env.SMTP_USER = "test";
+  process.env.SMTP_PASSWORD = "test";
+  process.env.MAIL_FROM = "test@example.com";
+  const db = await import("../server/db.js");
+  pool = db.pool;
+  await pool.query("DELETE FROM auth_attempts WHERE key LIKE 'register:%'");
+  app = (await import("../server/app.js")).default;
+});
+afterAll(async () => {
+  await pool.end();
+});
+describe("account and application flows", () => {
+  it("scopes the board, task hub, and stars to the signed-in user", async () => {
+    const a = request.agent(app),
+      b = request.agent(app);
+    for (const agent of [a, b]) {
+      expect(
+        (
+          await post(agent, "/auth/register", {
+            email: `productivity-${randomUUID()}@example.com`,
+            password: "long-productivity-password",
+          })
+        ).status,
+      ).toBe(201);
+    }
+    const created = await post(a, "/applications", {
+      company: "Board Co",
+      role: "Developer",
+    });
+    const id = created.body.application.id;
+    const task = await post(a, `/applications/${id}/tasks`, {
+      title: "Send follow-up",
+    });
+    expect(task.status).toBe(201);
+    expect((await a.get("/api/board")).body.applications).toHaveLength(1);
+    expect((await b.get("/api/board")).body.applications).toHaveLength(0);
+    expect((await a.get("/api/tasks?done=false")).body.tasks).toHaveLength(1);
+    expect((await b.get("/api/tasks?done=false")).body.tasks).toHaveLength(0);
+    expect(
+      (
+        await b
+          .patch(`/api/applications/${id}/star`)
+          .set("Origin", origin)
+          .send({ starred: true })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await a
+          .patch(`/api/applications/${id}/star`)
+          .set("Origin", origin)
+          .send({ starred: true })
+      ).body.application.is_starred,
+    ).toBe(true);
+    expect((await a.get("/api/applications?starred=true")).body.total).toBe(1);
+    expect((await b.get("/api/applications?starred=true")).body.total).toBe(0);
+    expect(
+      (await post(a, `/applications/${id}/status`, { status: "applied" }))
+        .status,
+    ).toBe(200);
+    expect((await a.get("/api/board")).body.applications[0].status).toBe(
+      "applied",
+    );
+    expect(
+      (
+        await a
+          .patch(`/api/tasks/${task.body.task.id}`)
+          .set("Origin", origin)
+          .send({ done: true })
+      ).status,
+    ).toBe(200);
+    expect((await a.get("/api/tasks?done=true")).body.tasks).toHaveLength(1);
+    expect((await a.get("/api/tasks?done=false")).body.tasks).toHaveLength(0);
+  });
+  it("isolates each user and preserves status history and tasks", async () => {
+    const a = request.agent(app),
+      b = request.agent(app);
+    const emailA = `a-${randomUUID()}@example.com`,
+      emailB = `b-${randomUUID()}@example.com`;
+    expect(
+      (
+        await post(a, "/auth/register", {
+          email: emailA,
+          password: "a-long-test-password",
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await post(b, "/auth/register", {
+          email: emailB,
+          password: "another-test-password",
+        })
+      ).status,
+    ).toBe(201);
+    const created = await post(a, "/applications", {
+      company: "Acme",
+      role: "Engineer",
+      url: "https://example.com/job",
+      deadline: "2027-01-01",
+      notes: "Interview prep",
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.application.id;
+    expect((await b.get("/api/applications/" + id)).status).toBe(404);
+    expect(
+      (
+        await post(b, "/applications/" + id + "/status", {
+          status: "interview",
+        })
+      ).status,
+    ).toBe(409);
+    expect((await a.get("/api/applications")).body.total).toBe(1);
+    expect(
+      (await post(a, "/applications/" + id + "/status", { status: "applied" }))
+        .status,
+    ).toBe(200);
+    expect(
+      (
+        await post(a, "/applications/" + id + "/status", {
+          status: "interview",
+        })
+      ).status,
+    ).toBe(200);
+    const task = await post(a, "/applications/" + id + "/tasks", {
+      title: "Prepare system design",
+      dueAt: "2027-01-02T12:00:00.000Z",
+    });
+    expect(task.status).toBe(201);
+    expect(
+      (
+        await b
+          .patch("/api/tasks/" + task.body.task.id)
+          .set("Origin", origin)
+          .send({ done: true })
+      ).status,
+    ).toBe(404);
+    const revised = await a
+      .patch("/api/tasks/" + task.body.task.id)
+      .set("Origin", origin)
+      .send({ title: "Prepare API design", dueAt: "2027-01-03T12:00:00.000Z" });
+    expect(revised.body.task.title).toBe("Prepare API design");
+    expect(new Date(revised.body.task.due_at).toISOString()).toBe(
+      "2027-01-03T12:00:00.000Z",
+    );
+    const detail = await a.get("/api/applications/" + id);
+    expect(detail.body.events.map((e: { status: string }) => e.status)).toEqual(
+      ["interview", "applied", "saved"],
+    );
+    expect(detail.body.tasks).toHaveLength(1);
+    expect(
+      (await b.delete("/api/tasks/" + task.body.task.id).set("Origin", origin))
+        .status,
+    ).toBe(404);
+    expect(
+      (await a.delete("/api/tasks/" + task.body.task.id).set("Origin", origin))
+        .status,
+    ).toBe(204);
+    expect((await a.get("/api/dashboard")).body.counts[0].count).toBe(1);
+    expect(
+      (await a.post("/api/auth/logout").set("Origin", origin)).status,
+    ).toBe(204);
+    expect((await a.get("/api/auth/me")).status).toBe(401);
+  });
+  it("rejects invalid input and cross-origin mutations", async () => {
+    const agent = request.agent(app);
+    expect(
+      (
+        await agent
+          .post("/api/auth/register")
+          .set("Origin", "https://wrong.example")
+          .send({ email: "x@example.com", password: "long-enough-password" })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await post(agent, "/auth/register", {
+          email: `${randomUUID()}@example.com`,
+          password: "short",
+        })
+      ).status,
+    ).toBe(400);
+  });
+  it("exports and deletes account data after password confirmation", async () => {
+    const agent = request.agent(app),
+      email = `delete-${randomUUID()}@example.com`,
+      password = "a-long-test-password";
+    expect(
+      (await post(agent, "/auth/register", { email, password })).status,
+    ).toBe(201);
+    expect(
+      (
+        await post(agent, "/applications", {
+          company: "Example",
+          role: "Developer",
+          url: "",
+        })
+      ).status,
+    ).toBe(201);
+    const exported = await agent.get("/api/account/export");
+    expect(exported.status).toBe(200);
+    expect(exported.body.applications).toHaveLength(1);
+    expect(
+      (
+        await agent
+          .delete("/api/account")
+          .set("Origin", origin)
+          .send({ password: "wrong" })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await agent
+          .delete("/api/account")
+          .set("Origin", origin)
+          .send({ password })
+      ).status,
+    ).toBe(204);
+    expect((await agent.get("/api/auth/me")).status).toBe(401);
+  });
+  it("uses a reset token once and revokes existing sessions", async () => {
+    const agent = request.agent(app),
+      email = `reset-${randomUUID()}@example.com`;
+    const registered = await post(agent, "/auth/register", {
+      email,
+      password: "old-test-password",
+    });
+    const token = "test-" + randomUUID() + randomUUID();
+    await pool.query(
+      "INSERT INTO password_resets(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '30 minutes')",
+      [
+        createHash("sha256").update(token).digest("hex"),
+        registered.body.user.id,
+      ],
+    );
+    expect(
+      (
+        await post(agent, "/auth/reset-password", {
+          token,
+          password: "new-test-password",
+        })
+      ).status,
+    ).toBe(200);
+    expect((await agent.get("/api/auth/me")).status).toBe(401);
+    expect(
+      (
+        await post(agent, "/auth/reset-password", {
+          token,
+          password: "another-password",
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await post(agent, "/auth/login", {
+          email,
+          password: "old-test-password",
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await post(agent, "/auth/login", {
+          email,
+          password: "new-test-password",
+        })
+      ).status,
+    ).toBe(200);
+  });
+  it("warns about duplicates within one account and calculates analytics", async () => {
+    const agent = request.agent(app),
+      other = request.agent(app);
+    await post(agent, "/auth/register", {
+      email: `dup-${randomUUID()}@example.com`,
+      password: "a-long-test-password",
+    });
+    await post(other, "/auth/register", {
+      email: `other-${randomUUID()}@example.com`,
+      password: "a-long-test-password",
+    });
+    const created = await post(agent, "/applications", {
+      company: "Acme",
+      role: "Engineer",
+      url: "https://jobs.example.com/opening?utm_source=mail&id=9",
+    });
+    expect(created.status).toBe(201);
+    const match = await agent.get("/api/applications/duplicates").query({
+      company: "Else",
+      role: "Else",
+      url: "https://jobs.example.com/opening?id=9&utm_campaign=fall",
+    });
+    expect(match.body.duplicates.map((d: { id: string }) => d.id)).toContain(
+      created.body.application.id,
+    );
+    expect(
+      (
+        await other
+          .get("/api/applications/duplicates")
+          .query({ company: "Acme", role: "Engineer" })
+      ).body.duplicates,
+    ).toHaveLength(0);
+    await post(
+      agent,
+      "/applications/" + created.body.application.id + "/status",
+      { status: "applied" },
+    );
+    await post(
+      agent,
+      "/applications/" + created.body.application.id + "/status",
+      { status: "interview" },
+    );
+    const dashboard = await agent.get("/api/dashboard");
+    expect(dashboard.body.analytics).toEqual({ applied: 1, interviewed: 1 });
+    expect(dashboard.body.weekly[0].week).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(
+      dashboard.body.weekly.reduce(
+        (n: number, w: { count: number }) => n + w.count,
+        0,
+      ),
+    ).toBeGreaterThanOrEqual(1);
+  });
+  it("sends opted-in reminders once and respects disabled accounts", async () => {
+    const agent = request.agent(app),
+      email = `reminder-${randomUUID()}@example.com`;
+    await post(agent, "/auth/register", {
+      email,
+      password: "a-long-test-password",
+    });
+    const due = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    const created = await post(agent, "/applications", {
+      company: "Reminder Co",
+      role: "Engineer",
+      deadline: tomorrow,
+    });
+    expect(created.body.application.deadline).toBe(tomorrow);
+    await post(
+      agent,
+      "/applications/" + created.body.application.id + "/tasks",
+      { title: "Follow up", dueAt: due },
+    );
+    const { runRemindersOnce } = await import("../server/reminders.js");
+    const sent: { email: string; subject: string; text: string }[] = [];
+    const fake = async (e: string, subject: string, text: string) => {
+      sent.push({ email: e, subject, text });
+    };
+    expect((await runRemindersOnce(fake)).sent).toBe(0);
+    expect(
+      (
+        await agent
+          .patch("/api/account/preferences")
+          .set("Origin", origin)
+          .send({ reminderEmailEnabled: true, timezone: "Not/A_Zone" })
+      ).status,
+    ).toBe(400);
+    const pref = await agent
+      .patch("/api/account/preferences")
+      .set("Origin", origin)
+      .send({ reminderEmailEnabled: true, timezone: "UTC" });
+    expect(pref.status).toBe(200);
+    expect((await runRemindersOnce(fake)).sent).toBe(2);
+    expect(sent).toHaveLength(2);
+    expect(sent.every((m) => m.email === email)).toBe(true);
+    expect((await runRemindersOnce(fake)).sent).toBe(0);
+    await post(
+      agent,
+      "/applications/" + created.body.application.id + "/tasks",
+      { title: "Retry this", dueAt: due },
+    );
+    const failed = await runRemindersOnce(async () => {
+      throw Error("Temporary mail failure");
+    });
+    expect(failed.failed).toBe(1);
+    expect((await runRemindersOnce(fake)).sent).toBe(1);
+  });
+  it("suggests a follow-up only when an applied record has no open task", async () => {
+    const agent = request.agent(app);
+    await post(agent, "/auth/register", {
+      email: `followup-${randomUUID()}@example.com`,
+      password: "a-long-test-password",
+    });
+    const created = await post(agent, "/applications", {
+      company: "Followup Co",
+      role: "Developer",
+    });
+    const id = created.body.application.id;
+    await post(agent, "/applications/" + id + "/status", { status: "applied" });
+    await pool.query(
+      "UPDATE applications SET updated_at=now()-interval '8 days' WHERE id=$1",
+      [id],
+    );
+    expect(
+      (await agent.get("/api/dashboard")).body.followUps.map(
+        (f: { id: string }) => f.id,
+      ),
+    ).toContain(id);
+    await post(agent, "/applications/" + id + "/tasks", {
+      title: "Email recruiter",
+    });
+    expect(
+      (await agent.get("/api/dashboard")).body.followUps.map(
+        (f: { id: string }) => f.id,
+      ),
+    ).not.toContain(id);
+  });
+});
