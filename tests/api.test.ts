@@ -1,4 +1,4 @@
-import { beforeAll, afterAll, describe, it, expect } from "vitest";
+import { beforeAll, beforeEach, afterAll, describe, it, expect } from "vitest";
 import request from "supertest";
 import { randomUUID, createHash } from "node:crypto";
 import type { Express } from "express";
@@ -24,13 +24,70 @@ beforeAll(async () => {
   process.env.MAIL_FROM = "test@example.com";
   const db = await import("../server/db.js");
   pool = db.pool;
-  await pool.query("DELETE FROM auth_attempts WHERE key LIKE 'register:%'");
   app = (await import("../server/app.js")).default;
+});
+beforeEach(async () => {
+  await pool.query("DELETE FROM auth_attempts WHERE key LIKE 'register:%'");
 });
 afterAll(async () => {
   await pool.end();
 });
 describe("account and application flows", () => {
+  it("accepts extension captures only with a scoped key and deduplicates retries", async () => {
+    const account = request.agent(app);
+    const email = `extension-${randomUUID()}@example.com`;
+    expect(
+      (
+        await post(account, "/auth/register", {
+          email,
+          password: "extension-test-password",
+        })
+      ).status,
+    ).toBe(201);
+    const input = {
+      company: "Example",
+      role: "Engineer",
+      url: "https://jobs.lever.co/example/a-job",
+    };
+    const original = await post(account, "/applications", {
+      ...input,
+      url: input.url + "?utm_source=sample",
+    });
+    expect(original.status).toBe(201);
+    const pair = await post(account, "/account/extension", {});
+    expect(pair.status).toBe(201);
+    const capture = () =>
+      request(app)
+        .post("/api/extension/capture")
+        .set("Authorization", "Bearer " + pair.body.token)
+        .send(input);
+    expect((await post(account, "/extension/capture", input)).status).toBe(401);
+    const result = await capture();
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      id: original.body.application.id,
+      saved: true,
+    });
+    expect((await capture()).body).toEqual({
+      id: original.body.application.id,
+      saved: false,
+    });
+    expect((await account.get("/api/board")).body.applications[0].status).toBe(
+      "applied",
+    );
+    expect(
+      (
+        await request(app)
+          .get("/api/board")
+          .set("Authorization", "Bearer " + pair.body.token)
+      ).status,
+    ).toBe(401);
+    expect(
+      (await account.delete("/api/account/extension").set("Origin", origin))
+        .status,
+    ).toBe(204);
+    expect((await capture()).status).toBe(401);
+  });
   it("scopes the board, task hub, and stars to the signed-in user", async () => {
     const a = request.agent(app),
       b = request.agent(app);

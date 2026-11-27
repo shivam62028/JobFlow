@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "JobFlow",
+  "version": "0.1.0",
+  "description": "Save confirmed job applications to your JobFlow account.",
+  "minimum_chrome_version": "102",
+  "permissions": ["activeTab", "scripting", "storage", "alarms"],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "JobFlow", "default_popup": "popup.html" }
+}

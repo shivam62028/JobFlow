@@ -131,6 +131,7 @@ const asyncRoute =
 app.use((req, res, next) => {
   if (
     ["POST", "PUT", "PATCH", "DELETE"].includes(req.method) &&
+    !(req.method === "POST" && req.path === "/api/extension/capture") &&
     req.headers.origin !== origin
   ) {
     res.status(403).json({ error: "Invalid request origin" });
@@ -177,6 +178,120 @@ async function limitLogin(key: string) {
   );
   return result.rows[0].attempts <= 10;
 }
+app.get(
+  "/api/account/extension",
+  auth,
+  asyncRoute(async (req, res) => {
+    const result = await query(
+      "SELECT expires_at FROM extension_tokens WHERE user_id=$1 AND expires_at>now()",
+      [req.userId],
+    );
+    res.json({ expiresAt: result.rows[0]?.expires_at ?? null });
+  }),
+);
+app.post(
+  "/api/account/extension",
+  auth,
+  asyncRoute(async (req, res) => {
+    const token = "jf_" + randomBytes(32).toString("base64url");
+    const result = await query(
+      `INSERT INTO extension_tokens(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '90 days')
+    ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at
+    RETURNING expires_at`,
+      [req.userId, hash(token)],
+    );
+    res
+      .set("Cache-Control", "no-store")
+      .status(201)
+      .json({ token, expiresAt: result.rows[0].expires_at });
+  }),
+);
+app.delete(
+  "/api/account/extension",
+  auth,
+  asyncRoute(async (req, res) => {
+    await query("DELETE FROM extension_tokens WHERE user_id=$1", [req.userId]);
+    res.status(204).end();
+  }),
+);
+app.post(
+  "/api/extension/capture",
+  asyncRoute(async (req, res) => {
+    const authorization = req.get("Authorization") ?? "";
+    if (!/^Bearer jf_[A-Za-z0-9_-]{43}$/.test(authorization)) {
+      res.status(401).json({ error: "Extension key required" });
+      return;
+    }
+    const tokenHash = hash(authorization.slice(7));
+    const proof = await query(
+      "SELECT user_id FROM extension_tokens WHERE token_hash=$1 AND expires_at>now()",
+      [tokenHash],
+    );
+    if (!proof.rowCount) {
+      res.status(401).json({ error: "Extension key expired or revoked" });
+      return;
+    }
+    const userId = proof.rows[0].user_id;
+    const capture = applicationSchema
+      .pick({ company: true, role: true, location: true })
+      .extend({ url: z.url({ protocol: /^https?$/ }).max(2048) })
+      .parse(req.body);
+    const jobUrl = new URL(capture.url);
+    if (jobUrl.username || jobUrl.password) {
+      res.status(400).json({ error: "Job URL cannot include credentials" });
+      return;
+    }
+    const key = urlKey(jobUrl.href);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        [userId + ":" + key],
+      );
+      const existing = await client.query(
+        "SELECT id,status FROM applications WHERE user_id=$1 AND url_key=$2 ORDER BY created_at LIMIT 1 FOR UPDATE",
+        [userId, key],
+      );
+      let id = existing.rows[0]?.id;
+      let saved = false;
+      if (!id) {
+        const inserted = await client.query(
+          "INSERT INTO applications(user_id,company,role,url,url_key,location,status) VALUES($1,$2,$3,$4,$5,$6,'applied') RETURNING id",
+          [
+            userId,
+            capture.company,
+            capture.role,
+            key,
+            key,
+            capture.location || null,
+          ],
+        );
+        id = inserted.rows[0].id;
+        saved = true;
+      } else if (existing.rows[0].status === "saved") {
+        await client.query(
+          "UPDATE applications SET status='applied',updated_at=now() WHERE id=$1",
+          [id],
+        );
+        saved = true;
+      }
+      if (saved) {
+        await client.query(
+          "INSERT INTO status_events(application_id,user_id,status) VALUES($1,$2,'applied')",
+          [id, userId],
+        );
+      }
+      await client.query("COMMIT");
+      res.status(existing.rowCount ? 200 : 201).json({ id, saved });
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
+  }),
+);
 async function makeSession(res: Response, userId: string) {
   const token = randomBytes(32).toString("base64url");
   await query(
@@ -308,6 +423,9 @@ app.post(
         await argon2.hash(password),
       ]);
       await client.query("DELETE FROM sessions WHERE user_id=$1", [
+        result.rows[0].user_id,
+      ]);
+      await client.query("DELETE FROM extension_tokens WHERE user_id=$1", [
         result.rows[0].user_id,
       ]);
       await client.query("DELETE FROM password_resets WHERE user_id=$1", [

@@ -13,7 +13,7 @@
     "test": "vitest run",
     "dev:reminders": "tsx watch server/reminder-worker.ts",
     "reminders": "node build/server/reminder-worker.js",
-    "format:check": "prettier --check src server tests scripts vite.config.ts compose.yaml README.md package.json index.html .github/workflows/ci.yml"
+    "format:check": "prettier --check src server tests scripts extension vite.config.ts compose.yaml README.md package.json index.html .github/workflows/ci.yml"
   },
   "devDependencies": {
     "@types/cookie-parser": "^1.4.10",

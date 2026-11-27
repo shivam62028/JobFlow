@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "./api";
+import { ExtensionPanel } from "./ExtensionPanel";
 import { Icon } from "./Icon";
 import { Onboarding } from "./Onboarding";
 import { Board, TaskHub } from "./WorkspaceExtras";
@@ -223,6 +224,7 @@ function AccountPanel({
           </button>
         </section>
         <PreferencesPanel />
+        <ExtensionPanel />
         <section className="card section">
           <h3>Export your data</h3>
           <p className="muted">

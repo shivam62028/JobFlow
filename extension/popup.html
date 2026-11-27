@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JobFlow</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script src="capture.js" defer></script>
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <h1>JobFlow</h1>
+      <a id="portal" target="_blank" rel="noopener" hidden>Open portal</a>
+    </header>
+    <main>
+      <form id="connect" hidden>
+        <h2>Connect your account</h2>
+        <p>Get your key in JobFlow under Account → Browser extension.</p>
+        <label>JobFlow URL<input name="origin" type="url" required /></label>
+        <label
+          >Extension key<input
+            name="token"
+            type="password"
+            required
+            autocomplete="off"
+        /></label>
+        <button>Connect</button>
+      </form>
+      <div id="connected" hidden>
+        <section>
+          <label class="toggle"
+            ><input id="automatic" type="checkbox" /> Auto-save confirmed
+            applications</label
+          >
+          <p>
+            Greenhouse, Lever, and Ashby. Reload any already open job tabs after
+            enabling.
+          </p>
+        </section>
+        <form id="manual">
+          <h2>Save this application</h2>
+          <label>Role<input name="role" required maxlength="120" /></label>
+          <label
+            >Company<input name="company" required maxlength="120"
+          /></label>
+          <label
+            >Posting URL<input name="url" type="url" required maxlength="2048"
+          /></label>
+          <button>Save as Applied</button>
+        </form>
+        <section id="pending" hidden>
+          <p id="pending-count"></p>
+          <button id="retry" class="secondary">Retry pending saves</button>
+          <button id="discard" class="secondary">Discard pending saves</button>
+        </section>
+        <button id="disconnect" class="secondary">
+          Disconnect this browser
+        </button>
+      </div>
+      <p id="status" role="status" aria-live="polite"></p>
+    </main>
+  </body>
+</html>
