@@ -121,3 +121,16 @@ In **Account → Email import**, users can paste a confirmation email at any tim
 4. Generate a private forwarding address in JobFlow. Add it to Gmail, verify the address using the code or link shown after clicking **Refresh imports**, then create a forwarding filter for application confirmation messages. Leave global forwarding disabled. Test with a sample confirmation in an inbox you control.
 
 JobFlow verifies webhook signatures, matches the provider's recipient address to a JobFlow account, and deduplicates deliveries. It stores the subject, extracted company and role, import status, and application link. It does not persist message bodies or attachments. Gmail forwarding verification details are displayed for up to one day. Review unclear confirmations in Account. Disabling forwarding invalidates the private address and keeps imported applications. The inbound provider processes messages first, so its own retention policy applies.
+
+## Connect Gmail directly
+
+Open **Account → Email import → Connect Gmail**. The user selects a Google account and grants read access. JobFlow searches for application confirmations in the last seven days on connection, then checks roughly every five minutes. **Check Gmail now** queues a check. **Disconnect Gmail** stops future checks and requests that Google revoke the authorization. Imported applications remain available.
+
+To enable this option on a deployment:
+
+1. Enable the Gmail API in a Google Cloud project. Configure its OAuth consent screen and add your account as a test user if using Testing mode.
+2. Create a Web application OAuth client. Add the exact redirect URI `APP_ORIGIN/api/account/gmail/callback`. The production URL must use HTTPS and meet [Google's redirect domain policy](https://developers.google.com/identity/protocols/oauth2/policies).
+3. Set `GOOGLE_GMAIL_CLIENT_ID`, `GOOGLE_GMAIL_CLIENT_SECRET`, and a stable 32-byte base64 `GMAIL_IMPORT_ENCRYPTION_KEY` in the deployment environment, then recreate the app. On the demo Azure VM use the private `/opt/jobflow/app.env`. Keep the encryption key stable across deploys. Replacing it requires users to reconnect.
+4. Use a test mailbox you control to connect, import a sample confirmation, and disconnect before enabling the option for other users.
+
+The integration requests [Gmail read-only access](https://developers.google.com/workspace/gmail/api/auth/scopes), which Google classifies as restricted. External test users typically need to reconnect after seven days. Public deployment with server-side Gmail processing requires Google's restricted-scope verification and security assessment unless an exception applies. JobFlow stores the connected address, sync state, an encrypted refresh token, and extracted import fields. It does not retain the full message body or attachments.

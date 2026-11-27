@@ -71,6 +71,11 @@ beforeAll(async () => {
   process.env.EMAIL_IMPORT_DOMAIN = "jobflow-test.resend.app";
   process.env.RESEND_RECEIVING_API_KEY = "test-only";
   process.env.RESEND_RECEIVING_WEBHOOK_SECRET = inboundSecret;
+  process.env.GOOGLE_GMAIL_CLIENT_ID = "test-client";
+  process.env.GOOGLE_GMAIL_CLIENT_SECRET = "test-secret";
+  process.env.GMAIL_IMPORT_ENCRYPTION_KEY = Buffer.alloc(32, 8).toString(
+    "base64",
+  );
   const db = await import("../server/db.js");
   pool = db.pool;
   app = (await import("../server/app.js")).default;
@@ -715,5 +720,97 @@ describe("email application import", () => {
     expect((await submit(other)).status).toBe(404);
     expect((await submit(agent)).body.status).toBe("imported");
     expect((await submit(agent)).status).toBe(404);
+  });
+});
+
+describe("Gmail connection", () => {
+  it("binds consent to its browser session, syncs only candidate emails and revokes access on disconnect", async () => {
+    const agent = request.agent(app);
+    const account = await register(agent, {
+      email: "gmail-" + randomUUID() + "@example.com",
+      password: "long-gmail-test-password",
+    });
+    const start = await post(agent, "/account/gmail", {});
+    expect(start.status).toBe(200);
+    const consent = new URL(start.body.url);
+    expect(consent.origin).toBe("https://accounts.google.com");
+    expect(consent.searchParams.get("code_challenge_method")).toBe("S256");
+    const callback =
+      "/api/account/gmail/callback?code=testing&state=" +
+      consent.searchParams.get("state");
+    expect((await request(app).get(callback)).headers.location).toContain(
+      "gmail=expired",
+    );
+
+    const token = "mock-google-refresh-token";
+    const scope = "https://www.googleapis.com/auth/gmail.readonly";
+    const fetcher = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) => {
+        const address = new URL(String(url));
+        if (address.pathname === "/token") {
+          return Response.json({
+            access_token: "mock-access",
+            refresh_token: token,
+            scope,
+          });
+        }
+        if (address.pathname.endsWith("/profile"))
+          return Response.json({ emailAddress: "mailbox@example.com" });
+        if (address.pathname.endsWith("/messages")) {
+          expect(address.searchParams.get("q")).toContain(
+            "application confirmation",
+          );
+          return Response.json({ messages: [{ id: "exampleMsg1" }] });
+        }
+        if (address.pathname.endsWith("/exampleMsg1")) {
+          return Response.json({
+            payload: {
+              mimeType: "text/plain",
+              headers: [{ name: "Subject", value: "Application received" }],
+              body: {
+                data: Buffer.from(
+                  "Thank you for applying to the SRE position at Sync Co.",
+                ).toString("base64url"),
+              },
+            },
+          });
+        }
+        if (address.pathname === "/revoke")
+          return new Response(null, { status: 200 });
+        throw new Error("Unexpected fetch");
+      });
+    try {
+      expect((await agent.get(callback)).headers.location).toContain(
+        "gmail=connected",
+      );
+      expect((await agent.get(callback)).headers.location).toContain(
+        "gmail=expired",
+      );
+      const gmail = await agent.get("/api/account/gmail");
+      expect(gmail.body.email).toBe("mailbox@example.com");
+      const stored = await pool.query(
+        "SELECT refresh_token FROM gmail_connections WHERE user_id=$1",
+        [account.body.user.id],
+      );
+      expect(stored.rows[0].refresh_token).not.toContain(token);
+      await (await import("../server/gmail-import.js")).runGmailSync();
+      const imports = (await agent.get("/api/account/email-import")).body
+        .history;
+      expect(imports).toMatchObject([
+        { company: "Sync Co", role: "SRE", status: "imported" },
+      ]);
+      const disconnected = await agent
+        .delete("/api/account/gmail")
+        .set("Origin", origin);
+      expect(disconnected.body).toEqual({ revoked: true });
+      expect((await agent.get("/api/account/gmail")).body.email).toBeNull();
+      expect(
+        (await agent.get("/api/account/email-import")).body.history,
+      ).toHaveLength(1);
+    } finally {
+      fetcher.mockRestore();
+      await pool.query("DELETE FROM users WHERE id=$1", [account.body.user.id]);
+    }
   });
 });

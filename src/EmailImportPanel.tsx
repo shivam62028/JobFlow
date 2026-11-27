@@ -15,6 +15,19 @@ type Settings = {
   gmailLink: string | null;
   history: Import[];
 };
+type Gmail = {
+  available: boolean;
+  email: string | null;
+  syncedAt: string | null;
+  problem: "reconnect" | "retry" | null;
+};
+const gmailFeedback: Record<string, string> = {
+  connected: "Gmail is connected. Your first import will start shortly.",
+  cancelled: "Gmail permission was cancelled.",
+  expired: "That Gmail connection attempt expired. Start again.",
+  permission: "Grant read access in Google to connect Gmail.",
+  failed: "JobFlow couldn’t connect to Gmail. Try again.",
+};
 const messages: Record<string, string> = {
   imported: "Application added to your tracker.",
   matched: "Confirmation linked to your existing application.",
@@ -25,17 +38,42 @@ const messages: Record<string, string> = {
 
 export function EmailImportPanel({ onImported }: { onImported: () => void }) {
   const [settings, setSettings] = useState<Settings>();
+  const [gmail, setGmail] = useState<Gmail>();
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(
+    () =>
+      gmailFeedback[new URLSearchParams(location.search).get("gmail") ?? ""] ||
+      "",
+  );
   const load = useCallback(async () => {
-    setSettings(await api<Settings>("/account/email-import"));
+    const [next, mailbox] = await Promise.all([
+      api<Settings>("/account/email-import"),
+      api<Gmail>("/account/gmail"),
+    ]);
+    setSettings(next);
+    setGmail(mailbox);
   }, []);
   useEffect(() => {
     load().catch((e: Error) => setError(e.message));
   }, [load]);
+  useEffect(() => {
+    if (!gmail?.email || gmail.problem === "reconnect") return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void load().catch(() => {});
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [gmail?.email, gmail?.problem, load]);
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has("gmail")) {
+      url.searchParams.delete("gmail");
+      url.searchParams.delete("settings");
+      history.replaceState(history.state, "", url);
+    }
+  }, []);
   async function run(work: () => Promise<void>) {
     setBusy(true);
     setError("");
@@ -60,6 +98,97 @@ export function EmailImportPanel({ onImported }: { onImported: () => void }) {
       <p className="muted">
         Turn application confirmation emails into entries in your tracker.
       </p>
+      <div className="email-import-item">
+        <h4>Gmail</h4>
+        {gmail?.email ? (
+          <>
+            <p>Connected as {gmail.email}</p>
+            {gmail.problem === "reconnect" ? (
+              <p className="muted">
+                Google access expired or was revoked. Disconnect and connect
+                again to resume.
+              </p>
+            ) : (
+              <p className="muted">
+                {gmail.problem === "retry"
+                  ? "Gmail sync will retry automatically."
+                  : gmail.syncedAt
+                    ? "Last checked " +
+                      new Date(gmail.syncedAt).toLocaleString()
+                    : "Waiting for the first Gmail check."}
+              </p>
+            )}
+            <div className="email-import-actions">
+              <button
+                className="secondary"
+                type="button"
+                disabled={
+                  busy || !gmail.available || gmail.problem === "reconnect"
+                }
+                onClick={() =>
+                  run(async () => {
+                    await api("/account/gmail/sync", "POST");
+                    setNotice(
+                      "Gmail check queued. New confirmations will appear below.",
+                    );
+                  })
+                }
+              >
+                Check Gmail now
+              </button>
+              <button
+                className="secondary"
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  run(async () => {
+                    const result = await api<{ revoked: boolean }>(
+                      "/account/gmail",
+                      "DELETE",
+                    );
+                    setNotice(
+                      result.revoked
+                        ? "Gmail disconnected. Your imported applications are still in JobFlow."
+                        : "Gmail disconnected in JobFlow. You can also remove JobFlow in your Google Account permissions.",
+                    );
+                  })
+                }
+              >
+                Disconnect Gmail
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="muted">
+              Choose your Google account and allow read access. JobFlow checks
+              the last 7 days on connection, then checks for new application
+              confirmations in the background.
+            </p>
+            <button
+              className="secondary account-action"
+              type="button"
+              disabled={busy || !gmail?.available}
+              onClick={() =>
+                run(async () => {
+                  const result = await api<{ url: string }>(
+                    "/account/gmail",
+                    "POST",
+                  );
+                  location.assign(result.url);
+                })
+              }
+            >
+              Connect Gmail
+            </button>
+            {gmail && !gmail.available && (
+              <p className="muted">
+                Gmail connection is awaiting Google setup.
+              </p>
+            )}
+          </>
+        )}
+      </div>
       {settings?.forwardingAvailable ? (
         settings.address ? (
           <div className="email-import-setup">

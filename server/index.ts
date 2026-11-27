@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import app from "./app.js";
+import { startGmailSyncWorker } from "./gmail-import.js";
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../..",
@@ -20,3 +21,4 @@ app.listen(
   process.env.HOST || "0.0.0.0",
   () => console.log("Jobflow listening"),
 );
+startGmailSyncWorker();

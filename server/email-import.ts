@@ -145,21 +145,28 @@ async function applyConfirmation(
   return { id: id as string, status: match ? "matched" : "imported" };
 }
 
-async function saveConfirmation(
+export async function saveConfirmation(
   userId: string,
   subject: string,
   body: string,
   key: string,
-  alias?: string,
+  source?: { alias: string } | { gmailConnection: string },
 ) {
   const parsed = parseConfirmation(subject, body);
   if (!parsed) return "ignored";
   return transaction(async (client) => {
     await captureLock(client, userId);
-    if (alias) {
+    if (source && "alias" in source) {
       const active = await client.query(
         "SELECT 1 FROM email_import_addresses WHERE user_id=$1 AND alias=$2 FOR UPDATE",
-        [userId, alias],
+        [userId, source.alias],
+      );
+      if (!active.rowCount) return "ignored";
+    }
+    if (source && "gmailConnection" in source) {
+      const active = await client.query(
+        "SELECT 1 FROM gmail_connections WHERE user_id=$1 AND id=$2 FOR UPDATE",
+        [userId, source.gmailConnection],
       );
       if (!active.rowCount) return "ignored";
     }
@@ -283,7 +290,7 @@ export async function receiveEmail(
           subject,
           body,
           digest("resend:" + event.email_id),
-          account.alias,
+          { alias: account.alias },
         );
       }
     }

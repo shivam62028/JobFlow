@@ -7,6 +7,7 @@ try {
   await client.query("DELETE FROM sessions WHERE expires_at<now()");
   await client.query("DELETE FROM password_resets WHERE expires_at<now()");
   await client.query("DELETE FROM signup_challenges WHERE expires_at<now()");
+  await client.query("DELETE FROM gmail_oauth_attempts WHERE expires_at<now()");
   await client.query(
     "UPDATE email_import_addresses SET gmail_code=NULL,gmail_link=NULL,gmail_expires_at=NULL WHERE gmail_expires_at<now()",
   );

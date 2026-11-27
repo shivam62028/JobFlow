@@ -25,6 +25,14 @@ import {
   receiveEmail,
   reviewConfirmation,
 } from "./email-import.js";
+import {
+  disconnectGmail,
+  gmailCallback,
+  gmailSettings,
+  revokeGmailToken,
+  scheduleGmailSync,
+  startGmailConnection,
+} from "./gmail-import.js";
 
 declare global {
   namespace Express {
@@ -212,6 +220,13 @@ app
   .route("/api/account/email-import/:id")
   .patch(auth, asyncRoute(reviewConfirmation))
   .delete(auth, asyncRoute(reviewConfirmation));
+app
+  .route("/api/account/gmail")
+  .get(auth, asyncRoute(gmailSettings))
+  .post(auth, asyncRoute(startGmailConnection))
+  .delete(auth, asyncRoute(disconnectGmail));
+app.get("/api/account/gmail/callback", asyncRoute(gmailCallback));
+app.post("/api/account/gmail/sync", auth, asyncRoute(scheduleGmailSync));
 app.get(
   "/api/account/extension",
   auth,
@@ -689,7 +704,12 @@ app.delete(
       res.status(403).json({ error: "Incorrect password" });
       return;
     }
-    await query("DELETE FROM users WHERE id=$1", [req.userId]);
+    const deleted = await query(
+      "WITH gmail AS MATERIALIZED (SELECT refresh_token FROM gmail_connections WHERE user_id=$1) DELETE FROM users WHERE id=$1 RETURNING (SELECT refresh_token FROM gmail)",
+      [req.userId],
+    );
+    const token = deleted.rows[0]?.refresh_token;
+    if (token) await revokeGmailToken(token, req.userId!);
     res.clearCookie(cookieName, cookieOptions).status(204).end();
   }),
 );

@@ -281,7 +281,11 @@ function App() {
     );
   const [view, setView] = useState<
       "overview" | "applications" | "board" | "tasks" | "account"
-    >("overview"),
+    >(() =>
+      new URLSearchParams(location.search).get("settings") === "email"
+        ? "account"
+        : "overview",
+    ),
     [apps, setApps] = useState<Application[]>([]),
     [counts, setCounts] = useState<{ status: Status; count: number }[]>([]),
     [upcoming, setUpcoming] = useState<Task[]>([]),
@@ -367,7 +371,7 @@ function App() {
   }, [feedback]);
   useEffect(() => {
     refresh();
-  }, [user, search, filter, page, starredOnly]);
+  }, [user, search, filter, page, starredOnly, view]);
   async function toggleStar(a: Application) {
     try {
       const r = await api<{ application: Application }>(
