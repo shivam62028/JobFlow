@@ -16,6 +16,15 @@ import {
 import { z, ZodError } from "zod";
 import { pool, query } from "./db.js";
 import { mailReady, sendReset, sendSignupCode } from "./mail.js";
+import {
+  applicationMatches,
+  captureLock,
+  changeEmailAddress,
+  emailImportSettings,
+  pasteConfirmation,
+  receiveEmail,
+  reviewConfirmation,
+} from "./email-import.js";
 
 declare global {
   namespace Express {
@@ -59,7 +68,12 @@ app.use((req, res, next) => {
   });
   next();
 });
-app.use(express.json({ limit: "32kb" }));
+app.post(
+  "/api/webhooks/resend/inbound",
+  express.text({ type: "application/json", limit: "64kb" }),
+  receiveEmail,
+);
+app.use(express.json({ limit: "96kb" }));
 app.use(cookieParser());
 const origin = process.env.APP_ORIGIN;
 if (!origin) throw new Error("APP_ORIGIN is required");
@@ -184,6 +198,20 @@ async function limitLogin(key: string, limit = 10) {
   );
   return result.rows[0].attempts <= limit;
 }
+app
+  .route("/api/account/email-import")
+  .get(auth, asyncRoute(emailImportSettings))
+  .post(auth, asyncRoute(changeEmailAddress))
+  .delete(auth, asyncRoute(changeEmailAddress));
+app.post(
+  "/api/account/email-import/paste",
+  auth,
+  asyncRoute(pasteConfirmation),
+);
+app
+  .route("/api/account/email-import/:id")
+  .patch(auth, asyncRoute(reviewConfirmation))
+  .delete(auth, asyncRoute(reviewConfirmation));
 app.get(
   "/api/account/extension",
   auth,
@@ -251,14 +279,33 @@ app.post(
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-        [userId + ":" + key],
-      );
+      await captureLock(client, userId);
       const existing = await client.query(
         "SELECT id,status FROM applications WHERE user_id=$1 AND url_key=$2 ORDER BY created_at LIMIT 1 FOR UPDATE",
         [userId, key],
       );
+      if (!existing.rows.length) {
+        const matches = await applicationMatches(
+          client,
+          userId,
+          capture.company,
+          capture.role,
+        );
+        const match = matches.rows.length === 1 ? matches.rows[0] : null;
+        if (match && !match.url_key) {
+          const linked = await client.query(
+            "SELECT 1 FROM email_imports WHERE user_id=$1 AND application_id=$2 AND status='imported' LIMIT 1",
+            [userId, match.id],
+          );
+          if (linked.rowCount) {
+            await client.query(
+              "UPDATE applications SET url=$2,url_key=$2,location=COALESCE(location,$3),updated_at=now() WHERE id=$1",
+              [match.id, key, capture.location || null],
+            );
+            existing.rows.push(match);
+          }
+        }
+      }
       let id = existing.rows[0]?.id;
       let saved = false;
       if (!id) {
@@ -289,7 +336,7 @@ app.post(
         );
       }
       await client.query("COMMIT");
-      res.status(existing.rowCount ? 200 : 201).json({ id, saved });
+      res.status(existing.rows.length ? 200 : 201).json({ id, saved });
     } catch (e) {
       await client.query("ROLLBACK");
       throw e;

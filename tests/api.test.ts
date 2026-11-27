@@ -10,6 +10,8 @@ import {
 import request from "supertest";
 import { randomUUID, createHash } from "node:crypto";
 import type { Express } from "express";
+import { Webhook } from "svix";
+const inboundSecret = "whsec_" + Buffer.alloc(32, 7).toString("base64");
 const testMail = vi.hoisted(() => ({
   codes: new Map<string, string>(),
   available: true,
@@ -66,6 +68,9 @@ beforeAll(async () => {
   process.env.SMTP_USER = "test";
   process.env.SMTP_PASSWORD = "test";
   process.env.MAIL_FROM = "test@example.com";
+  process.env.EMAIL_IMPORT_DOMAIN = "jobflow-test.resend.app";
+  process.env.RESEND_RECEIVING_API_KEY = "test-only";
+  process.env.RESEND_RECEIVING_WEBHOOK_SECRET = inboundSecret;
   const db = await import("../server/db.js");
   pool = db.pool;
   app = (await import("../server/app.js")).default;
@@ -610,5 +615,105 @@ describe("account and application flows", () => {
         (f: { id: string }) => f.id,
       ),
     ).not.toContain(id);
+  });
+});
+describe("email application import", () => {
+  it("imports forwarded messages by delivery address, deduplicates retries and merges an extension capture", async () => {
+    const agent = request.agent(app);
+    await register(agent, {
+      email: "inbound-" + randomUUID() + "@example.com",
+      password: "long-inbound-test-password",
+    });
+    expect((await post(agent, "/account/email-import", {})).status).toBe(204);
+    const account = await agent.get("/api/account/email-import");
+    expect(account.body.address).toMatch(
+      /^jf-[a-f0-9]{32}@jobflow-test\.resend\.app$/,
+    );
+    const event = JSON.stringify({
+      type: "email.received",
+      data: {
+        email_id: randomUUID(),
+        subject: "Application received",
+        from: "careers@example.com",
+        to: ["original-address@example.com"],
+        received_for: [account.body.address],
+      },
+    });
+    const delivery = () =>
+      request(app)
+        .post("/api/webhooks/resend/inbound")
+        .set("Content-Type", "application/json");
+    expect((await delivery().send(event)).status).toBe(401);
+    const date = new Date();
+    const id = "msg_jobflow_inbound";
+    const signature = new Webhook(inboundSecret).sign(id, date, event);
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      Response.json({
+        text: "Thank you for applying to the Platform Engineer position at Example Labs.",
+      }),
+    );
+    try {
+      for (let repeat = 0; repeat < 2; repeat++) {
+        const response = await delivery()
+          .set("svix-id", id)
+          .set("svix-timestamp", String(Math.floor(date.getTime() / 1000)))
+          .set("svix-signature", signature)
+          .send(event);
+        expect(response.status).toBe(200);
+      }
+    } finally {
+      fetcher.mockRestore();
+    }
+    const recent = (await agent.get("/api/account/email-import")).body.history;
+    expect(recent).toHaveLength(1);
+    expect(recent[0]).toMatchObject({
+      company: "Example Labs",
+      role: "Platform Engineer",
+      status: "imported",
+    });
+    const ext = await post(agent, "/account/extension", {});
+    const capture = await request(app)
+      .post("/api/extension/capture")
+      .set("Authorization", "Bearer " + ext.body.token)
+      .send({
+        company: "example labs",
+        role: "Platform Engineer",
+        url: "https://example.com/jobs/platform",
+      });
+    expect(capture.status).toBe(200);
+    const record = await pool.query(
+      "SELECT url,status FROM applications WHERE id=$1",
+      [capture.body.id],
+    );
+    expect(record.rows[0]).toMatchObject({
+      url: "https://example.com/jobs/platform",
+      status: "applied",
+    });
+  });
+
+  it("keeps unclear emails in review and limits review to the owning account", async () => {
+    const agent = request.agent(app);
+    const other = request.agent(app);
+    for (const session of [agent, other]) {
+      await register(session, {
+        email: "review-" + randomUUID() + "@example.com",
+        password: "long-review-test-password",
+      });
+    }
+    const pasted = await post(agent, "/account/email-import/paste", {
+      subject: "Application confirmation",
+      text: "We have received your application.",
+    });
+    expect(pasted.body.status).toBe("review");
+    const item = (await agent.get("/api/account/email-import")).body.history[0];
+    const path = "/api/account/email-import/" + item.id;
+    const submit = (session: typeof agent) =>
+      session
+        .patch(path)
+        .set("Origin", origin)
+        .send({ company: "Review Co", role: "Engineer" });
+    expect((await submit(other)).status).toBe(404);
+    expect((await submit(agent)).body.status).toBe("imported");
+    expect((await submit(agent)).status).toBe(404);
   });
 });

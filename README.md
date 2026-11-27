@@ -110,3 +110,14 @@ For higher availability, move PostgreSQL to a managed service and deploy multipl
 ## API
 
 `/api/auth/*` handles registration, login, logout, current user, and password recovery. `/api/applications` supports list, create, detail, update, delete, stage transitions, and starred filtering. `/api/board` returns the full pipeline; `/api/applications/:id/star` sets a priority star. `/api/applications/duplicates` returns possible duplicates. `/api/applications/:id/tasks` creates tasks; `/api/tasks` lists open or completed tasks across applications; `/api/tasks/:id` updates or deletes a task. `/api/dashboard` returns stages, tasks, analytics, follow-ups, and deadlines. `/api/account/preferences` manages reminder opt-in and timezone. `/api/account/export` and `/api/account` provide data export and deletion.
+
+## Import application confirmations from email
+
+In **Account → Email import**, users can paste a confirmation email at any time. To enable automatic forwarding:
+
+1. Open [Resend Receiving](https://resend.com/emails/receiving) and copy the assigned team receiving domain (for example, `example.resend.app`). A custom domain is optional. Use a separate Resend project/account for inbound processing if you use Resend for other mail.
+2. In [Resend Webhooks](https://resend.com/webhooks), create an endpoint for `https://YOUR-JOBFLOW-HOST/api/webhooks/resend/inbound` and subscribe to `email.received`. Copy its signing secret. Create an API key with access to the Receiving API.
+3. Set `EMAIL_IMPORT_DOMAIN` to the assigned domain, `RESEND_RECEIVING_API_KEY` to the API key, and `RESEND_RECEIVING_WEBHOOK_SECRET` to the signing secret. On the Azure VM these go in the private `/opt/jobflow/app.env`. Recreate the app container and verify the health endpoint.
+4. Generate a private forwarding address in JobFlow. Add it to Gmail, verify the address using the code or link shown after clicking **Refresh imports**, then create a forwarding filter for application confirmation messages. Leave global forwarding disabled. Test with a sample confirmation in an inbox you control.
+
+JobFlow verifies webhook signatures, matches the provider's recipient address to a JobFlow account, and deduplicates deliveries. It stores the subject, extracted company and role, import status, and application link. It does not persist message bodies or attachments. Gmail forwarding verification details are displayed for up to one day. Review unclear confirmations in Account. Disabling forwarding invalidates the private address and keeps imported applications. The inbound provider processes messages first, so its own retention policy applies.

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "./api";
 import { AuthPage } from "./AuthPage";
+import { EmailImportPanel } from "./EmailImportPanel";
 import { ExtensionPanel } from "./ExtensionPanel";
 import { Icon } from "./Icon";
 import { Landing } from "./Landing";
@@ -171,10 +172,12 @@ function AccountPanel({
   email,
   onDeleted,
   onLogout,
+  onImported,
 }: {
   email: string;
   onDeleted: () => void;
   onLogout: () => void;
+  onImported: () => void;
 }) {
   const [password, setPassword] = useState(""),
     [error, setError] = useState(""),
@@ -227,6 +230,7 @@ function AccountPanel({
         </section>
         <PreferencesPanel />
         <ExtensionPanel />
+        <EmailImportPanel onImported={onImported} />
         <section className="card section">
           <h3>Export your data</h3>
           <p className="muted">
@@ -1005,6 +1009,7 @@ function App() {
                 setSelected(null);
               }}
               onLogout={logout}
+              onImported={refresh}
             />
           ) : view === "board" ? (
             <Board onOpen={open} onChanged={refresh} />
