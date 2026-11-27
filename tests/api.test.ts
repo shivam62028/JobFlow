@@ -1,7 +1,28 @@
-import { beforeAll, beforeEach, afterAll, describe, it, expect } from "vitest";
+import {
+  beforeAll,
+  beforeEach,
+  afterAll,
+  describe,
+  it,
+  expect,
+  vi,
+} from "vitest";
 import request from "supertest";
 import { randomUUID, createHash } from "node:crypto";
 import type { Express } from "express";
+const testMail = vi.hoisted(() => ({
+  codes: new Map<string, string>(),
+  available: true,
+}));
+vi.mock("../server/mail.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/mail.js")>()),
+  get mailReady() {
+    return testMail.available;
+  },
+  sendSignupCode: async (email: string, code: string) => {
+    testMail.codes.set(email, code);
+  },
+}));
 let app: Express;
 let pool: typeof import("../server/db.js").pool;
 const origin = "http://localhost:5173";
@@ -14,6 +35,29 @@ const post = (
     .post("/api" + path)
     .set("Origin", origin)
     .send(data);
+async function requestCode(
+  agent: ReturnType<typeof request.agent>,
+  email: string,
+) {
+  const issued = await post(agent, "/auth/signup/code", { email });
+  expect(issued.status).toBe(202);
+  expect(issued.body.code).toBeUndefined();
+  return {
+    challenge: issued.body.challenge,
+    code: testMail.codes.get(email) ?? "",
+  };
+}
+async function register(
+  agent: ReturnType<typeof request.agent>,
+  data: { email: string; password: string },
+) {
+  const result = await post(agent, "/auth/register", {
+    ...data,
+    ...(await requestCode(agent, data.email)),
+  });
+  expect(result.status).toBe(201);
+  return result;
+}
 beforeAll(async () => {
   process.env.APP_ORIGIN = origin;
   process.env.NODE_ENV = "test";
@@ -27,18 +71,104 @@ beforeAll(async () => {
   app = (await import("../server/app.js")).default;
 });
 beforeEach(async () => {
-  await pool.query("DELETE FROM auth_attempts WHERE key LIKE 'register:%'");
+  testMail.available = true;
+  testMail.codes.clear();
+  await pool.query(
+    "DELETE FROM auth_attempts WHERE key LIKE 'register:%' OR key LIKE 'signup-%'",
+  );
 });
 afterAll(async () => {
   await pool.end();
 });
 describe("account and application flows", () => {
+  it("requires a matching, single-use signup code before it creates an account", async () => {
+    const agent = request.agent(app);
+    const email = `verify-${randomUUID()}@example.com`;
+    const data = { email, password: "test-verification-password" };
+    expect((await post(agent, "/auth/register", data)).status).toBe(400);
+    const proof = await requestCode(agent, email);
+    expect(proof.code).toMatch(/^\d{6}$/);
+    expect((await post(agent, "/auth/signup/code", { email })).status).toBe(
+      429,
+    );
+    expect((await post(agent, "/auth/login", data)).status).toBe(401);
+    const incorrect = proof.code === "000000" ? "000001" : "000000";
+    expect(
+      (
+        await post(agent, "/auth/register", {
+          ...data,
+          ...proof,
+          code: incorrect,
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await post(agent, "/auth/register", {
+          ...data,
+          ...proof,
+          email: "other@example.com",
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await post(agent, "/auth/register", { ...data, ...proof })).status,
+    ).toBe(201);
+    const row = await pool.query(
+      "SELECT email_verified_at FROM users WHERE email=$1",
+      [email],
+    );
+    expect(row.rows[0].email_verified_at).toBeInstanceOf(Date);
+    expect(
+      (await post(agent, "/auth/register", { ...data, ...proof })).status,
+    ).toBe(400);
+  });
+  it("expires signup codes, caps guesses, and disables signup when mail is unavailable", async () => {
+    const agent = request.agent(app);
+    const email = `expire-${randomUUID()}@example.com`;
+    const data = { email, password: "test-verification-password" };
+    const old = await requestCode(agent, email);
+    await pool.query(
+      "UPDATE signup_challenges SET expires_at=now(),sent_at=now()-interval '61 seconds' WHERE email=$1",
+      [email],
+    );
+    expect(
+      (await post(agent, "/auth/register", { ...data, ...old })).status,
+    ).toBe(400);
+    const replacement = await requestCode(agent, email);
+    const incorrect = replacement.code === "000000" ? "000001" : "000000";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      expect(
+        (
+          await post(agent, "/auth/register", {
+            ...data,
+            ...replacement,
+            code: incorrect,
+          })
+        ).status,
+      ).toBe(400);
+    }
+    expect(
+      (await post(agent, "/auth/register", { ...data, ...replacement })).status,
+    ).toBe(400);
+    testMail.available = false;
+    expect((await agent.get("/api/auth/signup")).body).toEqual({
+      available: false,
+    });
+    expect((await post(agent, "/auth/signup/code", { email })).status).toBe(
+      503,
+    );
+    expect(
+      (await pool.query("SELECT 1 FROM users WHERE email=$1", [email]))
+        .rowCount,
+    ).toBe(0);
+  });
   it("accepts extension captures only with a scoped key and deduplicates retries", async () => {
     const account = request.agent(app);
     const email = `extension-${randomUUID()}@example.com`;
     expect(
       (
-        await post(account, "/auth/register", {
+        await register(account, {
           email,
           password: "extension-test-password",
         })
@@ -94,7 +224,7 @@ describe("account and application flows", () => {
     for (const agent of [a, b]) {
       expect(
         (
-          await post(agent, "/auth/register", {
+          await register(agent, {
             email: `productivity-${randomUUID()}@example.com`,
             password: "long-productivity-password",
           })
@@ -157,7 +287,7 @@ describe("account and application flows", () => {
       emailB = `b-${randomUUID()}@example.com`;
     expect(
       (
-        await post(a, "/auth/register", {
+        await register(a, {
           email: emailA,
           password: "a-long-test-password",
         })
@@ -165,7 +295,7 @@ describe("account and application flows", () => {
     ).toBe(201);
     expect(
       (
-        await post(b, "/auth/register", {
+        await register(b, {
           email: emailB,
           password: "another-test-password",
         })
@@ -263,9 +393,7 @@ describe("account and application flows", () => {
     const agent = request.agent(app),
       email = `delete-${randomUUID()}@example.com`,
       password = "a-long-test-password";
-    expect(
-      (await post(agent, "/auth/register", { email, password })).status,
-    ).toBe(201);
+    expect((await register(agent, { email, password })).status).toBe(201);
     expect(
       (
         await post(agent, "/applications", {
@@ -299,7 +427,7 @@ describe("account and application flows", () => {
   it("uses a reset token once and revokes existing sessions", async () => {
     const agent = request.agent(app),
       email = `reset-${randomUUID()}@example.com`;
-    const registered = await post(agent, "/auth/register", {
+    const registered = await register(agent, {
       email,
       password: "old-test-password",
     });
@@ -348,11 +476,11 @@ describe("account and application flows", () => {
   it("warns about duplicates within one account and calculates analytics", async () => {
     const agent = request.agent(app),
       other = request.agent(app);
-    await post(agent, "/auth/register", {
+    await register(agent, {
       email: `dup-${randomUUID()}@example.com`,
       password: "a-long-test-password",
     });
-    await post(other, "/auth/register", {
+    await register(other, {
       email: `other-${randomUUID()}@example.com`,
       password: "a-long-test-password",
     });
@@ -400,7 +528,7 @@ describe("account and application flows", () => {
   it("sends opted-in reminders once and respects disabled accounts", async () => {
     const agent = request.agent(app),
       email = `reminder-${randomUUID()}@example.com`;
-    await post(agent, "/auth/register", {
+    await register(agent, {
       email,
       password: "a-long-test-password",
     });
@@ -455,7 +583,7 @@ describe("account and application flows", () => {
   });
   it("suggests a follow-up only when an applied record has no open task", async () => {
     const agent = request.agent(app);
-    await post(agent, "/auth/register", {
+    await register(agent, {
       email: `followup-${randomUUID()}@example.com`,
       password: "a-long-test-password",
     });

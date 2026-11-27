@@ -6,6 +6,7 @@ await client.connect();
 try {
   await client.query("DELETE FROM sessions WHERE expires_at<now()");
   await client.query("DELETE FROM password_resets WHERE expires_at<now()");
+  await client.query("DELETE FROM signup_challenges WHERE expires_at<now()");
   await client.query(
     "DELETE FROM auth_attempts WHERE window_start<now()-interval '1 day'",
   );

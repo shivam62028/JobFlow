@@ -6,10 +6,16 @@ import express, {
 import helmet from "helmet";
 import cookieParser from "cookie-parser";
 import argon2 from "argon2";
-import { createHash, randomBytes } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomInt,
+  timingSafeEqual,
+} from "node:crypto";
 import { z, ZodError } from "zod";
 import { pool, query } from "./db.js";
-import { mailReady, sendReset } from "./mail.js";
+import { mailReady, sendReset, sendSignupCode } from "./mail.js";
 
 declare global {
   namespace Express {
@@ -168,7 +174,7 @@ async function auth(req: Request, res: Response, next: NextFunction) {
     next(e);
   }
 }
-async function limitLogin(key: string) {
+async function limitLogin(key: string, limit = 10) {
   const result = await query(
     `INSERT INTO auth_attempts(key,attempts) VALUES($1,1)
     ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN auth_attempts.window_start < now()-interval '15 minutes' THEN 1 ELSE auth_attempts.attempts+1 END,
@@ -176,7 +182,7 @@ async function limitLogin(key: string) {
     RETURNING attempts`,
     [key],
   );
-  return result.rows[0].attempts <= 10;
+  return result.rows[0].attempts <= limit;
 }
 app.get(
   "/api/account/extension",
@@ -303,27 +309,133 @@ async function makeSession(res: Response, userId: string) {
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 }
+const signupUnavailable =
+  "Signup email is temporarily unavailable. Existing members can still sign in.";
+const signupCodeHash = (challenge: string, code: string) =>
+  createHmac("sha256", challenge).update(code).digest();
+
+app.get("/api/auth/signup", (_req, res) => {
+  res.set("Cache-Control", "no-store").json({ available: mailReady });
+});
+
+app.post(
+  "/api/auth/signup/code",
+  asyncRoute(async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    const { email } = z.object({ email: emailSchema }).parse(req.body);
+    if (!mailReady) {
+      res.status(503).json({ error: signupUnavailable });
+      return;
+    }
+    if (
+      !(await limitLogin("signup-send:" + req.ip, 15)) ||
+      !(await limitLogin("signup-email:" + hash(email), 4))
+    ) {
+      res
+        .status(429)
+        .json({ error: "Too many code requests. Try again in a few minutes." });
+      return;
+    }
+    const challenge = randomBytes(32).toString("base64url");
+    const code = randomInt(1_000_000).toString().padStart(6, "0");
+    const challengeHash = hash(challenge);
+    const issued = await query(
+      `INSERT INTO signup_challenges (email,challenge_hash,code_hash,expires_at)
+     VALUES ($1,$2,$3,now()+interval '10 minutes')
+     ON CONFLICT(email) DO UPDATE SET challenge_hash=excluded.challenge_hash,
+       code_hash=excluded.code_hash,expires_at=excluded.expires_at,sent_at=now(),attempts=0
+     WHERE signup_challenges.sent_at <= now()-interval '60 seconds'
+     RETURNING challenge_hash`,
+      [email, challengeHash, signupCodeHash(challenge, code).toString("hex")],
+    );
+    if (!issued.rowCount) {
+      res.status(429).json({
+        error: "Please wait one minute before requesting another code.",
+      });
+      return;
+    }
+    const existing = await query("SELECT 1 FROM users WHERE email=$1", [email]);
+    if (!existing.rowCount) {
+      try {
+        await sendSignupCode(email, code);
+      } catch {
+        await query(
+          "DELETE FROM signup_challenges WHERE email=$1 AND challenge_hash=$2",
+          [email, challengeHash],
+        );
+        console.error("Signup email delivery failed");
+        res.status(503).json({ error: signupUnavailable });
+        return;
+      }
+    }
+    res.status(202).json({ challenge });
+  }),
+);
+
 app.post(
   "/api/auth/register",
   asyncRoute(async (req, res) => {
-    const data = credentials.parse(req.body);
-    if (!(await limitLogin("register:" + req.ip))) {
+    res.set("Cache-Control", "no-store");
+    const data = credentials
+      .extend({
+        challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+        code: z
+          .string()
+          .regex(/^\d{6}$/, "Enter the 6-digit verification code"),
+      })
+      .parse(req.body);
+    if (!(await limitLogin("register:" + req.ip, 20))) {
       res.status(429).json({ error: "Too many attempts. Try again later." });
       return;
     }
-    const passwordHash = await argon2.hash(data.password);
+    const client = await pool.connect();
+    let verifiedUser: { id: string; email: string } | undefined;
     try {
-      const result = await query(
-        "INSERT INTO users(email,password_hash) VALUES($1,$2) RETURNING id,email",
-        [data.email, passwordHash],
+      await client.query("BEGIN");
+      const attempt = await client.query(
+        `UPDATE signup_challenges SET attempts=attempts+1
+       WHERE email=$1 AND challenge_hash=$2 AND attempts<5 AND expires_at>now()
+       RETURNING code_hash`,
+        [data.email, hash(data.challenge)],
       );
-      await makeSession(res, result.rows[0].id);
-      res.status(201).json({ user: result.rows[0] });
-    } catch (e: any) {
-      if (e.code === "23505")
-        res.status(409).json({ error: "Account already exists" });
-      else throw e;
+      if (
+        !attempt.rowCount ||
+        !timingSafeEqual(
+          Buffer.from(attempt.rows[0].code_hash, "hex"),
+          signupCodeHash(data.challenge, data.code),
+        )
+      ) {
+        await client.query("COMMIT");
+        res.status(400).json({
+          error:
+            "That code is invalid or expired. Check the code or request a new one.",
+        });
+        return;
+      }
+      const user = await client.query(
+        `INSERT INTO users(email,password_hash,email_verified_at) VALUES($1,$2,now())
+       ON CONFLICT(email) DO NOTHING RETURNING id,email`,
+        [data.email, await argon2.hash(data.password)],
+      );
+      await client.query("DELETE FROM signup_challenges WHERE email=$1", [
+        data.email,
+      ]);
+      await client.query("COMMIT");
+      verifiedUser = user.rows[0];
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
     }
+    if (!verifiedUser) {
+      res
+        .status(409)
+        .json({ error: "An account already exists. Sign in to continue." });
+      return;
+    }
+    await makeSession(res, verifiedUser.id);
+    res.status(201).json({ user: verifiedUser });
   }),
 );
 app.post(

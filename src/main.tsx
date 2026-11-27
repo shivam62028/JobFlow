@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "./api";
+import { AuthPage } from "./AuthPage";
 import { ExtensionPanel } from "./ExtensionPanel";
 import { Icon } from "./Icon";
+import { Landing } from "./Landing";
 import { Onboarding } from "./Onboarding";
 import { Board, TaskHub } from "./WorkspaceExtras";
 import {
@@ -267,9 +269,9 @@ function App() {
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [feedback, setFeedback] = useState("");
-  const [mode, setMode] = useState<"register" | "login" | "forgot">("register"),
-    [email, setEmail] = useState(""),
-    [password, setPassword] = useState(""),
+  const [mode, setMode] = useState(() =>
+      new URLSearchParams(location.search).get("auth"),
+    ),
     [resetToken, setResetToken] = useState(
       new URLSearchParams(location.search).get("reset"),
     );
@@ -399,24 +401,6 @@ function App() {
       setCreating(false);
     } catch (e) {
       setError((e as Error).message);
-    }
-  }
-  async function auth(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      const r = await api<{ user: { id: string; email: string } }>(
-        "/auth/" + mode,
-        "POST",
-        { email, password },
-      );
-      setUser(r.user);
-      setPassword("");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
     }
   }
   function beginCreate() {
@@ -560,109 +544,24 @@ function App() {
         onBack={() => {
           setResetToken(null);
           setMode("login");
-          history.replaceState({}, "", location.pathname);
+          history.replaceState({}, "", "/?auth=login");
         }}
       />
     );
-  if (!user)
+  if (!user) {
+    if (mode !== "register" && mode !== "login") return <Landing />;
     return (
-      <main className="auth-page">
-        <section className="auth-art">
-          <div className="brand light">
-            <span className="brand-mark">J</span> jobflow
-          </div>
-          <div>
-            <span className="eyebrow">YOUR CAREER, ORGANIZED</span>
-            <h1>Every opportunity deserves a clear next step.</h1>
-            <p>
-              Track applications, remember the details, and stay on top of what
-              matters next.
-            </p>
-          </div>
-          <div className="art-card">
-            ● &nbsp;Software Engineer <b>Interview scheduled</b>
-          </div>
-        </section>
-        <section className="auth-panel">
-          <div className="auth-box">
-            <div className="mobile-brand brand">
-              <span className="brand-mark">J</span> jobflow
-            </div>
-            <span className="eyebrow accent">WELCOME TO JOBFLOW</span>
-            <h2>
-              {mode === "register"
-                ? "Start your search with clarity"
-                : "Welcome back"}
-            </h2>
-            <p className="muted">
-              {mode === "register"
-                ? "Create your workspace to track every opportunity."
-                : "Sign in to pick up where you left off."}
-            </p>
-            <form onSubmit={auth}>
-              <label>
-                Email address
-                <input
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                />
-              </label>
-              <label>
-                Password
-                <input
-                  type="password"
-                  minLength={12}
-                  autoComplete={
-                    mode === "register" ? "new-password" : "current-password"
-                  }
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </label>
-              {mode === "register" && (
-                <p className="hint">Use at least 12 characters.</p>
-              )}
-              {mode === "login" && (
-                <button
-                  type="button"
-                  className="link forgot-link"
-                  onClick={() => setMode("forgot")}
-                >
-                  Forgot password?
-                </button>
-              )}
-              {error && <div className="error">{error}</div>}
-              <button className="primary full" disabled={busy}>
-                {busy
-                  ? "Please wait…"
-                  : mode === "register"
-                    ? "Create account"
-                    : "Sign in"}{" "}
-                →
-              </button>
-            </form>
-            <p className="switch">
-              {mode === "register"
-                ? "Already have an account?"
-                : "New to Jobflow?"}{" "}
-              <button
-                className="link"
-                onClick={() => {
-                  setMode(mode === "register" ? "login" : "register");
-                  setError("");
-                }}
-              >
-                {mode === "register" ? "Sign in" : "Create account"}
-              </button>
-            </p>
-          </div>
-        </section>
-      </main>
+      <AuthPage
+        mode={mode}
+        onAuthenticated={(account) => {
+          setUser(account);
+          setError("");
+          setMode(null);
+          history.replaceState({}, "", "/");
+        }}
+      />
     );
+  }
   const total = counts.reduce((n, c) => n + c.count, 0),
     active = counts
       .filter((c) => !["offer", "rejected"].includes(c.status))

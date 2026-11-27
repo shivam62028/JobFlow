@@ -23,7 +23,7 @@ Requirements: Node 22+, npm, PostgreSQL 17+.
 
 To test email reminders locally, set SMTP values in `.env` and run `npm run dev:reminders` in another terminal.
 
-Password recovery and email reminders need SMTP settings. Without them, the API makes recovery unavailable and does not allow reminder opt-in. `npm run build` checks both frontend and backend. `npm test` runs integration tests and needs a migrated test database in `DATABASE_URL`.
+Signup verification, password recovery, and email reminders need SMTP settings. Users verify a one-time email code before an account is created. When SMTP is unconfigured, existing members can sign in and new signups are paused. `npm run build` checks both frontend and backend. `npm test` runs integration tests and needs a migrated test database in `DATABASE_URL`.
 
 ## Azure free-account deployment
 
@@ -35,7 +35,7 @@ Azure Container Apps supplies a default HTTPS hostname, so no purchased domain o
 2. In the Azure portal, create a resource group and PostgreSQL Flexible Server using the free-account eligible Burstable B1MS option, 32 GB storage, and no high availability. Save its hostname, admin username, and password securely. Create a `jobflow` database, configure TLS and network access for the Container App, then run `npm run db:migrate` once with `DATABASE_URL=postgres://USER:PASSWORD@HOST:5432/jobflow?sslmode=require` (URL-encode special characters in the password). Do not expose database credentials in Git or command logs.
 3. Create a Container Apps environment and a **Consumption** container app from the published image. Enable external HTTP ingress to target port 3000, minimum replicas 0 or 1 depending on desired availability, and maximum replicas 1 for the initial deployment. Set `NODE_ENV=production`, `PORT=3000`, `TRUST_PROXY=1`, and `DATABASE_URL` as a secret-backed environment variable. Do not run Caddy or the Compose PostgreSQL container in Azure Container Apps.
 4. Copy the Container App's generated `https://...azurecontainerapps.io` URL into `APP_ORIGIN` exactly, then deploy a new revision. The app requires this exact origin for browser mutations and secure cookies. Check `/api/health` and run `node scripts/ops/smoke.mjs https://...azurecontainerapps.io`.
-5. SMTP is optional at first launch: password reset and email reminders stay unavailable until configured. When you choose an SMTP provider, set `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USER`, `SMTP_PASSWORD`, and `MAIL_FROM` as secret-backed values. Run the reminder worker as a separate scheduled Container Apps Job only after SMTP works. Verify real delivery before enabling reminders for users.
+5. Configure SMTP to admit new members and enable password recovery. Set `SMTP_HOST`, `SMTP_PORT=587`, `SMTP_USER`, `SMTP_PASSWORD`, and `MAIL_FROM` as secret-backed values. Use the provider's verified sender address. Verify a real signup email before sharing the registration link. Run the reminder worker after SMTP works.
 6. Enable PostgreSQL backups and periodically test a restore. Set Azure budget alerts and monitor Container App availability, failed requests, and database storage. Test registration and login in a normal browser before sharing the URL.
 
 The `infra/aws` Terraform and `scripts/ops/deploy.sh` target a VM, not Azure Container Apps. They remain examples for the single-server deployment path. Azure deployment must use the Container Apps steps above.
@@ -48,7 +48,7 @@ The provided `compose.yaml` runs PostgreSQL, a one-shot migration, the app, a re
 2. Point the domain's DNS A record to the server's public IP. Open inbound 80/443 and restrict SSH to your own IP. Do not open PostgreSQL's port.
 3. Copy `.env.production.example` to `.env`. Set `DOMAIN`, matching `APP_ORIGIN=https://DOMAIN`, a long URL-safe `POSTGRES_PASSWORD`, and working SMTP values. Keep `.env` out of Git and run `chmod 600 .env`. A URL-safe password is required because Compose interpolates it into `DATABASE_URL`.
 4. For an initial source deployment, run `docker compose up -d --build`. Caddy obtains and renews the TLS certificate. Later releases can use the versioned image workflow below.
-5. Run `node scripts/ops/smoke.mjs https://your-domain`. It creates a temporary account, checks health, auth, an application, stage change, star, task, board, and export, then deletes the account. Separately verify task completion, preferences, password recovery, and an actual reminder email with a real mailbox.
+5. Run `node scripts/ops/smoke.mjs https://your-domain` to check the public page, database health, and signup availability. To run the full authenticated smoke test, verify a dedicated test account through signup, then set `JOBFLOW_SMOKE_EMAIL` and `JOBFLOW_SMOKE_PASSWORD` in the local shell. The script removes its temporary application afterward. Separately verify password recovery and reminder delivery with a real mailbox.
 6. Arrange an **external** HTTPS uptime check and alerts for downtime and repeated server errors. Review `docker compose logs app reminders` and disk usage. The app logs requests as JSON and `/api/health` checks its database connection.
 
 ### Versioned releases and rollback
@@ -90,6 +90,7 @@ For higher availability, move PostgreSQL to a managed service and deploy multipl
 - Passwords use Argon2. Session tokens are random and stored only as SHA-256 hashes. Production cookies are Secure, HttpOnly, SameSite=Strict, and use the `__Host-` prefix.
 - Mutations check the request Origin. Login and registration attempts are limited using PostgreSQL counters. Helmet applies browser security headers, including a content security policy.
 - Password reset links expire after 30 minutes and can be used once. Resetting a password revokes existing sessions.
+- Signup codes have six digits, expire after 10 minutes, allow at most five guesses, and are replaced on resend. The database stores digests rather than plaintext codes. Accounts created before email verification was introduced keep their existing sign-in behavior.
 - Users can download their data and permanently delete their account. Deletion cascades to applications, tasks, events, and sessions.
 
 ## Phase 2 behavior
