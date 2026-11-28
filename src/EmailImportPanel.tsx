@@ -132,7 +132,7 @@ export function EmailImportPanel({ onImported }: { onImported: () => void }) {
                   run(async () => {
                     await api("/account/gmail/sync", "POST");
                     setNotice(
-                      "Gmail check queued. New confirmations will appear below.",
+                      "Gmail check queued. Confirmed applications go to your tracker, and emails missing details appear below for review.",
                     );
                   })
                 }
@@ -281,8 +281,7 @@ export function EmailImportPanel({ onImported }: { onImported: () => void }) {
       ) : (
         settings && (
           <p className="muted">
-            Automatic forwarding is awaiting an inbound email provider. You can
-            paste a confirmation below.
+            You can also paste a confirmation email below.
           </p>
         )
       )}
@@ -375,6 +374,7 @@ export function EmailImportPanel({ onImported }: { onImported: () => void }) {
               <label>
                 Company
                 <input
+                  key={item.company ?? ""}
                   name="company"
                   required
                   maxLength={120}
@@ -384,6 +384,7 @@ export function EmailImportPanel({ onImported }: { onImported: () => void }) {
               <label>
                 Role
                 <input
+                  key={item.role ?? ""}
                   name="role"
                   required
                   maxLength={120}

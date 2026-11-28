@@ -33,7 +33,7 @@ const secret = () => randomBytes(32).toString("base64url");
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 const confirmationQuery =
-  '{"thank you for applying" "thanks for applying" "application received" "received your application" "application confirmation" "application has been received" "application has been submitted" "thank you for your application" "thank you for submitting your application"} -in:sent -in:drafts';
+  '{"thank you for applying" "thanks for applying" "application received" "received your application" "application confirmation" "application has been received" "application has been submitted" "thank you for your application" "thank you for submitting your application" subject:(application received) subject:(application submitted)} -in:sent -in:drafts';
 type Connection = {
   id: string;
   user_id: string;
@@ -274,10 +274,9 @@ type MessagePart = {
   parts?: MessagePart[];
 };
 function readMessage(payload: MessagePart) {
-  const subject = (
-    payload.headers?.find((header) => header.name.toLowerCase() === "subject")
-      ?.value ?? ""
-  ).slice(0, 240);
+  const header = (name: string) =>
+    payload.headers?.find((header) => header.name.toLowerCase() === name)
+      ?.value ?? "";
   const parts = [payload];
   let text = "",
     html = "";
@@ -295,7 +294,8 @@ function readMessage(payload: MessagePart) {
       );
   }
   return {
-    subject,
+    subject: header("subject").slice(0, 240),
+    from: header("from").slice(0, 512),
     body: (
       text ||
       convert(html, {
@@ -336,7 +336,7 @@ async function syncPage(connection: Connection) {
     if (
       (
         await query(
-          "SELECT 1 FROM email_imports WHERE user_id=$1 AND message_key=$2",
+          "SELECT 1 FROM email_imports WHERE user_id=$1 AND message_key=$2 AND status<>'review'",
           [connection.user_id, messageKey],
         )
       ).rowCount
@@ -353,9 +353,10 @@ async function syncPage(connection: Connection) {
       throw e;
     }
     if (!record.payload) continue;
-    const { subject, body } = readMessage(record.payload);
+    const { subject, body, from } = readMessage(record.payload);
     await saveConfirmation(connection.user_id, subject, body, messageKey, {
       gmailConnection: connection.id,
+      from,
     });
   }
   if (list.nextPageToken) {
@@ -374,7 +375,7 @@ async function syncPage(connection: Connection) {
 export async function runGmailSync() {
   if (!available) return;
   const { rows } = await query(
-    "UPDATE gmail_connections SET sync_after=now()+interval '10 minutes' WHERE id=(SELECT id FROM gmail_connections WHERE sync_after<=now() AND sync_error IS DISTINCT FROM 'reconnect' ORDER BY sync_after LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *",
+    "UPDATE gmail_connections SET cursor_at=CASE WHEN confirmation_scan_version=0 THEN LEAST(cursor_at,now()-interval '7 days') ELSE cursor_at END,page_token=CASE WHEN confirmation_scan_version=0 THEN NULL ELSE page_token END,scan_until=CASE WHEN confirmation_scan_version=0 THEN NULL ELSE scan_until END,confirmation_scan_version=1,sync_after=now()+interval '10 minutes' WHERE id=(SELECT id FROM gmail_connections WHERE sync_after<=now() AND sync_error IS DISTINCT FROM 'reconnect' ORDER BY sync_after LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *",
   );
   const connection: Connection | undefined = rows[0];
   if (!connection) return;

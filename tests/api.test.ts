@@ -744,6 +744,39 @@ describe("Gmail connection", () => {
 
     const token = "mock-google-refresh-token";
     const scope = "https://www.googleapis.com/auth/gmail.readonly";
+    const mail = {
+      exampleMsg1: {
+        subject: "Application for AI Engineer Intern received, Thank you!",
+        from: "Sample Dollar Hiring Team <notifications@example.com>",
+        text: "Thank you for applying to Sample Dollar for the AI Engineer Intern role.",
+      },
+      exampleMsg2: {
+        subject:
+          "Exciting News: We have received your Application || Software Development Engineer Intern || SampleRank",
+        from: "no-reply <notifications@example.com>",
+        text: "We greatly appreciate your interest.",
+      },
+      exampleMsg3: {
+        subject: "Application for Backend Intern received, Thank you!",
+        from: "Recruiting <notifications@example.com>",
+        text: "Thank you for applying to Sample.AI.",
+      },
+      exampleMsg4: {
+        subject: "Recommended application: Backend Intern",
+        from: "Job Alerts <alerts@example.com>",
+        text: "Apply now to be considered for this role.",
+      },
+      exampleMsg5: {
+        subject: "Application for Data Intern received, Thank you!",
+        from: "Recruiting <notifications@example.com>",
+        text: "Thank you for applying to work with us.",
+      },
+    };
+    const mailbox = "mailbox@example.com";
+    const keyFor = (id: string) =>
+      createHash("sha256")
+        .update("gmail:" + mailbox + ":" + id)
+        .digest("hex");
     const fetcher = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (url) => {
@@ -756,22 +789,32 @@ describe("Gmail connection", () => {
           });
         }
         if (address.pathname.endsWith("/profile"))
-          return Response.json({ emailAddress: "mailbox@example.com" });
+          return Response.json({ emailAddress: mailbox });
         if (address.pathname.endsWith("/messages")) {
-          expect(address.searchParams.get("q")).toContain(
-            "application confirmation",
-          );
-          return Response.json({ messages: [{ id: "exampleMsg1" }] });
+          const search = address.searchParams.get("q")!;
+          expect(search).toContain("subject:(application received)");
+          expect(search).not.toContain("pageToken");
+          const start = Number(search.match(/after:(\d+)/)?.[1]);
+          expect(Date.now() / 1000 - start).toBeGreaterThan(6 * 86400);
+          expect(address.searchParams.has("pageToken")).toBe(false);
+          return Response.json({
+            messages: Object.keys(mail).map((id) => ({ id })),
+          });
         }
-        if (address.pathname.endsWith("/exampleMsg1")) {
+        const messageId = address.pathname
+          .split("/")
+          .at(-1) as keyof typeof mail;
+        if (Object.hasOwn(mail, messageId)) {
+          const item = mail[messageId];
           return Response.json({
             payload: {
               mimeType: "text/plain",
-              headers: [{ name: "Subject", value: "Application received" }],
+              headers: [
+                { name: "Subject", value: item.subject },
+                { name: "From", value: item.from },
+              ],
               body: {
-                data: Buffer.from(
-                  "Thank you for applying to the SRE position at Sync Co.",
-                ).toString("base64url"),
+                data: Buffer.from(item.text).toString("base64url"),
               },
             },
           });
@@ -794,12 +837,57 @@ describe("Gmail connection", () => {
         [account.body.user.id],
       );
       expect(stored.rows[0].refresh_token).not.toContain(token);
+      const userId = account.body.user.id;
+      const saved = await post(agent, "/applications", {
+        company: "SampleRank",
+        role: "Software Development Engineer Intern",
+      });
+      await pool.query(
+        "UPDATE gmail_connections SET confirmation_scan_version=0,cursor_at=now(),page_token='old-query',scan_until=now() WHERE user_id=$1",
+        [userId],
+      );
+      const review = await pool.query(
+        "INSERT INTO email_imports(user_id,message_key,subject,status) VALUES($1,$2,$3,'review') RETURNING id",
+        [userId, keyFor("exampleMsg1"), mail.exampleMsg1.subject],
+      );
       await (await import("../server/gmail-import.js")).runGmailSync();
       const imports = (await agent.get("/api/account/email-import")).body
         .history;
-      expect(imports).toMatchObject([
-        { company: "Sync Co", role: "SRE", status: "imported" },
-      ]);
+      expect(imports).toHaveLength(4);
+      expect(imports).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: review.rows[0].id,
+            company: "Sample Dollar",
+            role: "AI Engineer Intern",
+            status: "imported",
+          }),
+          expect.objectContaining({ company: "SampleRank", status: "matched" }),
+          expect.objectContaining({
+            company: "Sample.AI",
+            role: "Backend Intern",
+            status: "imported",
+          }),
+          expect.objectContaining({
+            company: null,
+            role: "Data Intern",
+            status: "review",
+          }),
+        ]),
+      );
+      const updated = await pool.query(
+        "SELECT status FROM applications WHERE id=$1",
+        [saved.body.application.id],
+      );
+      expect(updated.rows[0].status).toBe("applied");
+      const retried = await pool.query(
+        "SELECT confirmation_scan_version,page_token FROM gmail_connections WHERE user_id=$1",
+        [userId],
+      );
+      expect(retried.rows[0]).toEqual({
+        confirmation_scan_version: 1,
+        page_token: null,
+      });
       const disconnected = await agent
         .delete("/api/account/gmail")
         .set("Origin", origin);
@@ -807,7 +895,7 @@ describe("Gmail connection", () => {
       expect((await agent.get("/api/account/gmail")).body.email).toBeNull();
       expect(
         (await agent.get("/api/account/email-import")).body.history,
-      ).toHaveLength(1);
+      ).toHaveLength(4);
     } finally {
       fetcher.mockRestore();
       await pool.query("DELETE FROM users WHERE id=$1", [account.body.user.id]);

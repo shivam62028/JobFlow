@@ -40,10 +40,55 @@ const confirmWording =
 const unrelatedSubject =
   /\b(interview|assessment|rejection|regret|declined|offer|withdrawn|not selected|status update|verify your email)\b/i;
 
-export function parseConfirmation(subject: string, text: string) {
-  if (unrelatedSubject.test(subject) && !confirmWording.test(subject))
+function companyFromAcknowledgement(text: string, from: string) {
+  const acknowledgement = text.match(
+    /\b(?:thanks|thank you)\s+for\s+applying\s+to\s+([^\r\n]{1,180})/i,
+  )?.[1];
+  if (!acknowledgement) return;
+  const name = from
+    .match(/^\s*"?([^"<]+?)"?\s*<[^<>]+>\s*$/)?.[1]
+    ?.replace(
+      /\s+(?:(?:talent acquisition|recruiting|recruitment|hiring)(?:\s+team)?|careers|team)$/i,
+      "",
+    )
+    .trim();
+  if (
+    name &&
+    !/^(?:no[ -]?reply|recruiting|recruitment|hiring|careers|team|hr)$/i.test(
+      name,
+    )
+  ) {
+    const candidate = name.toLowerCase();
+    const mentioned = acknowledgement.toLowerCase();
+    if (
+      mentioned.startsWith(candidate) &&
+      /^(?:[.!?,]|\s|$)/.test(mentioned.slice(candidate.length))
+    )
+      return name;
+  }
+  const company = acknowledgement.match(
+    /^(.{1,120}?)(?:\s+for\s+(?:the|our)\b|[.!?](?=\s|$))/i,
+  )?.[1];
+  if (company && !/^(?:us(?:\s|$)|(?:our|this|work|join|be)\b)/i.test(company))
+    return company;
+}
+
+export function parseConfirmation(subject: string, text: string, from = "") {
+  const normalized = subject.replace(/^(?:\s*(?:fwd?|re):)+\s*/i, "");
+  const received = normalized.match(
+    /^application\s+for\s+(?:the\s+)?(.{1,120}?)\s+(?:(?:was|has been)\s+)?(?:received|submitted)(?:\s*[,!.]\s*(?:thank(?:s| you)[.!]?)?)?$/i,
+  );
+  const [heading, pipeRole, pipeCompany, ...extra] = normalized
+    .split(/\s*\|\|\s*/)
+    .map((part) => part.trim());
+  const structured =
+    /\b(?:we(?:'ve| have)? received your application|your application (?:was |has been )?received)[.!]?$/i.test(
+      heading,
+    ) && Boolean(pipeRole && pipeCompany && !extra.length);
+  const confirmsSubject = Boolean(received || confirmWording.test(normalized));
+  if (unrelatedSubject.test(normalized) && !confirmsSubject) return null;
+  if (!confirmsSubject && !confirmWording.test(text.replace(/\s+/g, " ")))
     return null;
-  if (!confirmWording.test(subject + "\n" + text)) return null;
   const fields = new Map<string, string>();
   for (const line of text.split(/\r?\n/)) {
     const field = line.match(
@@ -54,16 +99,18 @@ export function parseConfirmation(subject: string, text: string) {
   }
   const read = (...keys: string[]) =>
     keys.map((key) => fields.get(key)).find(Boolean);
-  const title = subject
-    .replace(/^(?:\s*(?:fwd?|re):)+\s*/i, "")
-    .match(
-      /^(?:thanks|thank you) for applying (?:for|to)\s+(?:the\s+)?(.+?)\s+at\s+(.+?)[.!]?$/i,
-    );
+  const title = normalized.match(
+    /^(?:thanks|thank you) for applying (?:for|to)\s+(?:the\s+)?(.+?)\s+at\s+(.+?)[.!]?$/i,
+  );
   const sentence = text.match(
     /\b(?:thanks|thank you) for applying (?:for|to) (?:the )?([^\r\n]{1,120}?) (?:position|role) at ([^\r\n!?]{1,120}?)(?:[.!?](?=\s|$)|\r?\n|$)/i,
   );
   const company =
-    read("company", "company name", "employer") || title?.[2] || sentence?.[2];
+    read("company", "company name", "employer") ||
+    title?.[2] ||
+    sentence?.[2] ||
+    (structured ? pipeCompany : undefined) ||
+    (received ? companyFromAcknowledgement(text, from) : undefined);
   const role =
     read(
       "job title",
@@ -75,7 +122,9 @@ export function parseConfirmation(subject: string, text: string) {
       "job",
     ) ||
     title?.[1] ||
-    sentence?.[1];
+    sentence?.[1] ||
+    (structured ? pipeRole : undefined) ||
+    received?.[1];
   return {
     company: company ? clean(company).slice(0, 120) : null,
     role: role ? clean(role).slice(0, 120) : null,
@@ -150,9 +199,10 @@ export async function saveConfirmation(
   subject: string,
   body: string,
   key: string,
-  source?: { alias: string } | { gmailConnection: string },
+  source?: { alias: string } | { gmailConnection: string; from: string },
 ) {
-  const parsed = parseConfirmation(subject, body);
+  const gmail = source && "gmailConnection" in source ? source : undefined;
+  const parsed = parseConfirmation(subject, body, gmail?.from);
   if (!parsed) return "ignored";
   return transaction(async (client) => {
     await captureLock(client, userId);
@@ -180,15 +230,26 @@ export async function saveConfirmation(
         parsed.role,
       ],
     );
-    const id = result.rows[0]?.id;
-    if (!id) return "duplicate";
-    if (!parsed.company || !parsed.role) return "review";
-    const applied = await applyConfirmation(
-      client,
-      userId,
-      parsed.company,
-      parsed.role,
-    );
+    let id = result.rows[0]?.id;
+    let { company, role } = parsed;
+    if (!id) {
+      if (!gmail) return "duplicate";
+      const review = await client.query(
+        "SELECT id,company,role FROM email_imports WHERE user_id=$1 AND message_key=$2 AND status='review' FOR UPDATE",
+        [userId, key],
+      );
+      const existing = review.rows[0];
+      if (!existing) return "duplicate";
+      id = existing.id;
+      company = existing.company ?? company;
+      role = existing.role ?? role;
+      await client.query(
+        "UPDATE email_imports SET company=$2,role=$3 WHERE id=$1",
+        [id, company, role],
+      );
+    }
+    if (!company || !role) return "review";
+    const applied = await applyConfirmation(client, userId, company, role);
     if (!applied) return "review";
     await client.query(
       "UPDATE email_imports SET status=$2,application_id=$3 WHERE id=$1",
