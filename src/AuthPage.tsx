@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "./api";
 
-type User = { id: string; email: string };
+type User = { id: string; email: string; isAdmin?: boolean };
 
 export function AuthPage({
   mode,

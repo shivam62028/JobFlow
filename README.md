@@ -10,6 +10,12 @@ Jobflow is a multi-user job application tracker. Users can save opportunities, m
 - Argon2 password hashes and opaque, database-backed, HttpOnly sessions
 - Caddy for HTTPS in the example deployment
 
+Set `ADMIN_EMAILS` to a comma-separated allowlist of trusted account emails to
+show the admin-only Portal activity dashboard. The audit log records successful
+page visits and meaningful mutations, but excludes secrets, email bodies, notes,
+and keystrokes. Audit records are included in account export and removed when
+the account is deleted.
+
 ## Local development
 
 Requirements: Node 22+, npm, PostgreSQL 17+.

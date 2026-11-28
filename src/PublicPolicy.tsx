@@ -69,6 +69,17 @@ function Privacy() {
         import details.
       </p>
 
+      <h2>Service activity and administration</h2>
+      <p>
+        JobFlow records successful account and workspace actions, such as sign
+        in, page visits, application or task changes, settings changes, and
+        mailbox sync requests. The log includes the account email, time, action,
+        device browser information, and a one-way hash of the network address.
+        It does not record passwords, OAuth tokens, complete email bodies,
+        application notes, or keystrokes. Authorized JobFlow administrators can
+        view this log to operate, secure, and improve the service.
+      </p>
+
       <h2>Manage or delete your data</h2>
       <p>
         Use <strong>Account → Email import → Disconnect Gmail</strong> to stop
@@ -81,8 +92,8 @@ function Privacy() {
       <p>
         In <strong>Account</strong>, you can download your application records
         or delete your JobFlow account. Account deletion removes the account,
-        saved applications, tasks, email import history, and mailbox connection
-        from the active service.
+        saved applications, tasks, email import history, activity history, and
+        mailbox connection from the active service.
       </p>
     </>
   );

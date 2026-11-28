@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "./api";
+import { AdminActivity } from "./AdminActivity";
 import { AuthPage } from "./AuthPage";
 import { EmailImportPanel } from "./EmailImportPanel";
 import { ExtensionPanel } from "./ExtensionPanel";
@@ -19,6 +20,7 @@ import "./style.css";
 import "./phase2.css";
 import "./redesign.css";
 import "./productivity.css";
+import "./admin.css";
 
 type Status =
   "saved" | "applied" | "assessment" | "interview" | "offer" | "rejected";
@@ -269,7 +271,11 @@ function AccountPanel({
 }
 function App() {
   const refreshSequence = useRef(0);
-  const [user, setUser] = useState<{ id: string; email: string } | null>(null),
+  const [user, setUser] = useState<{
+      id: string;
+      email: string;
+      isAdmin?: boolean;
+    } | null>(null),
     [loading, setLoading] = useState(true),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -281,7 +287,7 @@ function App() {
       new URLSearchParams(location.search).get("reset"),
     );
   const [view, setView] = useState<
-      "overview" | "applications" | "board" | "tasks" | "account"
+      "overview" | "applications" | "board" | "tasks" | "account" | "admin"
     >(() =>
       new URLSearchParams(location.search).get("settings") === "email"
         ? "account"
@@ -313,7 +319,7 @@ function App() {
   const [taskTitle, setTaskTitle] = useState(""),
     [taskDate, setTaskDate] = useState("");
   useEffect(() => {
-    api<{ user: { id: string; email: string } }>("/auth/me")
+    api<{ user: { id: string; email: string; isAdmin?: boolean } }>("/auth/me")
       .then((r) => setUser(r.user))
       .catch(() => {})
       .finally(() => setLoading(false));
@@ -373,6 +379,12 @@ function App() {
   useEffect(() => {
     refresh();
   }, [user, search, filter, page, starredOnly, view]);
+  useEffect(() => {
+    if (!user) return;
+    void api("/activity", "POST", {
+      page: selected ? "application-detail" : view,
+    }).catch(() => {});
+  }, [user, view, selected?.id]);
   async function toggleStar(a: Application) {
     try {
       const r = await api<{ application: Application }>(
@@ -680,6 +692,21 @@ function App() {
         >
           <Icon name="user" /> <span>Account</span>
         </button>
+        {user.isAdmin && (
+          <>
+            <div className="nav-heading">ADMIN</div>
+            <button
+              className={"nav " + (view === "admin" ? "active" : "")}
+              onClick={() => {
+                setView("admin");
+                setSelected(null);
+                setCreating(false);
+              }}
+            >
+              <Icon name="activity" /> <span>Portal activity</span>
+            </button>
+          </>
+        )}
         <div className="sidebar-bottom">
           <div className="avatar">{user.email[0].toUpperCase()}</div>
           <div className="account">
@@ -709,13 +736,15 @@ function App() {
                 day: "numeric",
               })}
             </span>
-            <button
-              className="primary new-app-button"
-              aria-label="New application"
-              onClick={beginCreate}
-            >
-              <Icon name="plus" size={17} /> <span>New application</span>
-            </button>
+            {view !== "admin" && (
+              <button
+                className="primary new-app-button"
+                aria-label="New application"
+                onClick={beginCreate}
+              >
+                <Icon name="plus" size={17} /> <span>New application</span>
+              </button>
+            )}
           </div>
         </header>
         <div className="content">
@@ -1006,6 +1035,8 @@ function App() {
                 </div>
               </div>
             </>
+          ) : view === "admin" && user.isAdmin ? (
+            <AdminActivity />
           ) : view === "account" ? (
             <AccountPanel
               email={user.email}

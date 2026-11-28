@@ -38,6 +38,9 @@ declare global {
   namespace Express {
     interface Request {
       userId?: string;
+      userEmail?: string;
+      auditAction?: [string, string];
+      auditDetails?: Record<string, string>;
     }
   }
 }
@@ -156,6 +159,91 @@ const asyncRoute =
     Promise.resolve(fn(req, res)).catch(next);
   };
 
+const adminEmails = new Set(
+  (process.env.ADMIN_EMAILS ?? "")
+    .split(",")
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean),
+);
+const resourceIdPattern =
+  /\/([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:\/|$)/i;
+function auditAction(method: string, path: string) {
+  if (path.startsWith("/api/admin/")) return null;
+  if (method === "POST" && path === "/api/auth/register")
+    return ["account.registered", "account"];
+  if (method === "POST" && path === "/api/auth/login")
+    return ["auth.signed_in", "session"];
+  if (method === "POST" && path === "/api/auth/logout")
+    return ["auth.signed_out", "session"];
+  if (path === "/api/account/preferences" && method === "PATCH")
+    return ["settings.updated", "account"];
+  if (path.startsWith("/api/account/gmail"))
+    return [
+      `gmail.${method === "DELETE" ? "disconnected" : method === "POST" ? "sync_or_connect_requested" : "updated"}`,
+      "gmail",
+    ];
+  if (path.startsWith("/api/account/email-import"))
+    return ["email_import.updated", "email_import"];
+  if (path === "/api/account/extension")
+    return [
+      `extension.${method === "DELETE" ? "disconnected" : "connected"}`,
+      "extension",
+    ];
+  if (path === "/api/extension/capture")
+    return ["extension.application_captured", "application"];
+  if (/^\/api\/applications\/[^/]+\/status$/.test(path))
+    return ["application.stage_changed", "application"];
+  if (/^\/api\/applications\/[^/]+\/star$/.test(path))
+    return ["application.star_changed", "application"];
+  if (/^\/api\/applications\/[^/]+\/tasks$/.test(path))
+    return ["task.created", "task"];
+  if (path === "/api/applications" && method === "POST")
+    return ["application.created", "application"];
+  if (/^\/api\/applications\/[^/]+$/.test(path))
+    return [
+      `application.${method === "DELETE" ? "deleted" : "updated"}`,
+      "application",
+    ];
+  if (/^\/api\/tasks\/[^/]+$/.test(path))
+    return [`task.${method === "DELETE" ? "deleted" : "updated"}`, "task"];
+  if (method === "POST" && path === "/api/auth/reset-password")
+    return ["auth.password_reset", "account"];
+  if (method === "POST" && path === "/api/activity")
+    return ["page.viewed", "page"];
+  return null;
+}
+async function recordActivity(req: Request, status: number) {
+  const classified = req.auditAction ?? auditAction(req.method, req.path);
+  if (!classified || !req.userId || !req.userEmail) return;
+  const resourceId = req.path.match(resourceIdPattern)?.[1] ?? null;
+  await query(
+    `INSERT INTO activity_events
+      (user_id,actor_email,action,resource_type,resource_id,request_path,response_status,details,ip_hash,user_agent)
+     VALUES((SELECT id FROM users WHERE id=$1),$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    [
+      req.userId,
+      req.userEmail,
+      classified[0],
+      classified[1],
+      resourceId,
+      req.path.replace(resourceIdPattern, "/:id/"),
+      status,
+      JSON.stringify(req.auditDetails ?? {}),
+      req.ip ? hash(req.ip) : null,
+      (req.get("user-agent") ?? "unknown").slice(0, 500),
+    ],
+  );
+}
+app.use((req, res, next) => {
+  res.on("finish", () => {
+    if (res.statusCode >= 200 && res.statusCode < 400)
+      void recordActivity(req, res.statusCode).catch((error) =>
+        console.error("Activity audit failed", error),
+      );
+  });
+  next();
+});
+
 app.use((req, res, next) => {
   if (
     ["POST", "PUT", "PATCH", "DELETE"].includes(req.method) &&
@@ -183,7 +271,8 @@ async function auth(req: Request, res: Response, next: NextFunction) {
       return;
     }
     const result = await query(
-      "SELECT user_id FROM sessions WHERE token_hash=$1 AND expires_at > now()",
+      `SELECT s.user_id,u.email FROM sessions s JOIN users u ON u.id=s.user_id
+       WHERE s.token_hash=$1 AND s.expires_at > now()`,
       [hash(token)],
     );
     if (!result.rowCount) {
@@ -191,10 +280,21 @@ async function auth(req: Request, res: Response, next: NextFunction) {
       return;
     }
     req.userId = result.rows[0].user_id;
+    req.userEmail = result.rows[0].email;
     next();
   } catch (e) {
     next(e);
   }
+}
+function admin(req: Request, res: Response, next: NextFunction) {
+  auth(req, res, (error?: unknown) => {
+    if (error) return next(error);
+    if (!req.userEmail || !adminEmails.has(req.userEmail.toLowerCase())) {
+      res.status(403).json({ error: "Administrator access required" });
+      return;
+    }
+    next();
+  });
 }
 async function limitLogin(key: string, limit = 10) {
   const result = await query(
@@ -281,6 +381,9 @@ app.post(
       return;
     }
     const userId = proof.rows[0].user_id;
+    const actor = await query("SELECT email FROM users WHERE id=$1", [userId]);
+    req.userId = userId;
+    req.userEmail = actor.rows[0]?.email;
     const capture = applicationSchema
       .pick({ company: true, role: true, location: true })
       .extend({ url: z.url({ protocol: /^https?$/ }).max(2048) })
@@ -497,7 +600,11 @@ app.post(
       return;
     }
     await makeSession(res, verifiedUser.id);
-    res.status(201).json({ user: verifiedUser });
+    req.userId = verifiedUser.id;
+    req.userEmail = verifiedUser.email;
+    res.status(201).json({
+      user: { ...verifiedUser, isAdmin: adminEmails.has(verifiedUser.email) },
+    });
   }),
 );
 app.post(
@@ -520,7 +627,15 @@ app.post(
       return;
     }
     await makeSession(res, result.rows[0].id);
-    res.json({ user: { id: result.rows[0].id, email: result.rows[0].email } });
+    req.userId = result.rows[0].id;
+    req.userEmail = result.rows[0].email;
+    res.json({
+      user: {
+        id: result.rows[0].id,
+        email: result.rows[0].email,
+        isAdmin: adminEmails.has(result.rows[0].email),
+      },
+    });
   }),
 );
 app.get(
@@ -530,7 +645,81 @@ app.get(
     const result = await query("SELECT id,email FROM users WHERE id=$1", [
       req.userId,
     ]);
-    res.json({ user: result.rows[0] });
+    res.json({
+      user: {
+        ...result.rows[0],
+        isAdmin: adminEmails.has(result.rows[0].email),
+      },
+    });
+  }),
+);
+app.get(
+  "/api/admin/activity",
+  admin,
+  asyncRoute(async (req, res) => {
+    const limit = Math.max(25, Math.min(250, Number(req.query.limit) || 100));
+    const [summary, users, events, actions, tracking] = await Promise.all([
+      query(`SELECT
+        (SELECT count(*)::int FROM users) AS users,
+        (SELECT count(*)::int FROM users WHERE email_verified_at IS NOT NULL) AS verified_users,
+        (SELECT count(*)::int FROM sessions WHERE expires_at>now()) AS active_sessions,
+        (SELECT count(*)::int FROM applications) AS applications,
+        (SELECT count(*)::int FROM tasks) AS tasks,
+        (SELECT count(*)::int FROM gmail_connections) AS gmail_connections,
+        (SELECT count(*)::int FROM email_imports) AS email_imports,
+        (SELECT count(*)::int FROM activity_events WHERE created_at>=now()-interval '24 hours') AS events_24h,
+        (SELECT count(DISTINCT user_id)::int FROM activity_events WHERE created_at>=now()-interval '7 days') AS active_users_7d`),
+      query(`SELECT u.id,u.email,u.created_at,u.email_verified_at,
+        coalesce(s.active_sessions,0)::int AS active_sessions,s.last_session_at,
+        coalesce(a.applications,0)::int AS applications,
+        coalesce(t.tasks,0)::int AS tasks,(g.user_id IS NOT NULL) AS gmail_connected,
+        coalesce(i.email_imports,0)::int AS email_imports,
+        coalesce(ev.event_count,0)::int AS event_count,ev.last_activity_at
+      FROM users u
+      LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE expires_at>now()) active_sessions,max(created_at) last_session_at FROM sessions WHERE user_id=u.id) s ON true
+      LEFT JOIN LATERAL (SELECT count(*) applications FROM applications WHERE user_id=u.id) a ON true
+      LEFT JOIN LATERAL (SELECT count(*) tasks FROM tasks WHERE user_id=u.id) t ON true
+      LEFT JOIN gmail_connections g ON g.user_id=u.id
+      LEFT JOIN LATERAL (SELECT count(*) email_imports FROM email_imports WHERE user_id=u.id) i ON true
+      LEFT JOIN LATERAL (SELECT count(*) event_count,max(created_at) last_activity_at FROM activity_events WHERE user_id=u.id) ev ON true
+      ORDER BY coalesce(ev.last_activity_at,s.last_session_at,u.created_at) DESC`),
+      query(
+        `SELECT id,actor_email,action,resource_type,resource_id,request_path,response_status,details,user_agent,created_at
+        FROM activity_events ORDER BY created_at DESC LIMIT $1`,
+        [limit],
+      ),
+      query(`SELECT action,count(*)::int AS count FROM activity_events
+        WHERE created_at>=now()-interval '30 days' GROUP BY action ORDER BY count DESC,action`),
+      query("SELECT min(created_at) AS started_at FROM activity_events"),
+    ]);
+    res.set("Cache-Control", "no-store").json({
+      summary: summary.rows[0],
+      users: users.rows,
+      events: events.rows,
+      actions: actions.rows,
+      trackingStartedAt: tracking.rows[0].started_at,
+    });
+  }),
+);
+app.post(
+  "/api/activity",
+  auth,
+  asyncRoute(async (req, res) => {
+    const { page } = z
+      .object({
+        page: z.enum([
+          "overview",
+          "applications",
+          "board",
+          "tasks",
+          "account",
+          "admin",
+          "application-detail",
+        ]),
+      })
+      .parse(req.body);
+    req.auditDetails = { page };
+    res.status(204).end();
   }),
 );
 app.post(
@@ -606,6 +795,11 @@ app.post(
         result.rows[0].user_id,
       ]);
       await client.query("COMMIT");
+      const actor = await query("SELECT email FROM users WHERE id=$1", [
+        result.rows[0].user_id,
+      ]);
+      req.userId = result.rows[0].user_id;
+      req.userEmail = actor.rows[0]?.email;
       res.json({ message: "Password updated. Please sign in." });
     } catch (e) {
       await client.query("ROLLBACK");
@@ -619,7 +813,7 @@ app.get(
   "/api/account/export",
   auth,
   asyncRoute(async (req, res) => {
-    const [user, applications, events, tasks] = await Promise.all([
+    const [user, applications, events, tasks, activity] = await Promise.all([
       query("SELECT email,created_at FROM users WHERE id=$1", [req.userId]),
       query("SELECT * FROM applications WHERE user_id=$1 ORDER BY created_at", [
         req.userId,
@@ -631,6 +825,11 @@ app.get(
       query("SELECT * FROM tasks WHERE user_id=$1 ORDER BY created_at", [
         req.userId,
       ]),
+      query(
+        `SELECT action,resource_type,resource_id,request_path,response_status,details,user_agent,created_at
+         FROM activity_events WHERE user_id=$1 ORDER BY created_at`,
+        [req.userId],
+      ),
     ]);
     res.setHeader(
       "Content-Disposition",
@@ -641,6 +840,7 @@ app.get(
       applications: applications.rows,
       statusEvents: events.rows,
       tasks: tasks.rows,
+      activityEvents: activity.rows,
     });
   }),
 );

@@ -9,7 +9,8 @@ type Name =
   | "arrow"
   | "spark"
   | "columns"
-  | "checklist";
+  | "checklist"
+  | "activity";
 const paths: Record<Name, ReactNode> = {
   grid: (
     <>
@@ -60,6 +61,11 @@ const paths: Record<Name, ReactNode> = {
   checklist: (
     <>
       <path d="m4 7 2 2 3-4M12 7h8M4 17l2 2 3-4M12 17h8" />
+    </>
+  ),
+  activity: (
+    <>
+      <path d="M3 12h4l2.5-7 5 14 2.5-7h4" />
     </>
   ),
 };
