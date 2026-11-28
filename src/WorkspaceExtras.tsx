@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api } from "./api";
 
 const stages = [
@@ -25,6 +25,13 @@ type Task = {
   done: boolean;
   company: string;
   role: string;
+};
+type Suggestion = {
+  application_id: string;
+  company: string;
+  role: string;
+  title: string;
+  due_at: string;
 };
 const title = (s: string) => s[0].toUpperCase() + s.slice(1);
 const date = (s: string | null) =>
@@ -173,13 +180,25 @@ export function TaskHub({
   onChanged: () => void;
 }) {
   const [tasks, setTasks] = useState<Task[]>([]),
+    [apps, setApps] = useState<Application[]>([]),
+    [suggestions, setSuggestions] = useState<Suggestion[]>([]),
     [done, setDone] = useState(false),
     [error, setError] = useState(""),
-    [loading, setLoading] = useState(true);
+    [loading, setLoading] = useState(true),
+    [saving, setSaving] = useState(false),
+    [appId, setAppId] = useState(""),
+    [taskTitle, setTaskTitle] = useState(""),
+    [due, setDue] = useState("");
   async function load(current = done) {
     try {
-      const r = await api<{ tasks: Task[] }>(`/tasks?done=${current}`);
+      const [r, board, suggested] = await Promise.all([
+        api<{ tasks: Task[] }>(`/tasks?done=${current}`),
+        api<{ applications: Application[] }>("/board"),
+        api<{ suggestions: Suggestion[] }>("/tasks/suggestions"),
+      ]);
       setTasks(r.tasks);
+      setApps(board.applications);
+      setSuggestions(suggested.suggestions);
       setError("");
     } catch (e) {
       setError((e as Error).message);
@@ -197,6 +216,43 @@ export function TaskHub({
       onChanged();
     } catch (e) {
       setError((e as Error).message);
+    }
+  }
+  async function addTask(e: FormEvent) {
+    e.preventDefault();
+    if (!appId || !taskTitle.trim() || saving) return;
+    setSaving(true);
+    try {
+      await api(`/applications/${appId}/tasks`, "POST", {
+        title: taskTitle.trim(),
+        dueAt: due ? new Date(due).toISOString() : null,
+      });
+      setTaskTitle("");
+      setDue("");
+      setDone(false);
+      await load(false);
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function addSuggestion(suggestion: Suggestion) {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await api(`/applications/${suggestion.application_id}/tasks`, "POST", {
+        title: suggestion.title,
+        dueAt: suggestion.due_at,
+      });
+      setDone(false);
+      await load(false);
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
     }
   }
   const now = new Date();
@@ -218,8 +274,86 @@ export function TaskHub({
       <div className="page-heading">
         <span className="eyebrow accent">ACTION CENTER</span>
         <h1>All tasks</h1>
-        <p>Keep follow-ups, assessments, and interview preparation together.</p>
+        <p>
+          Plan your next action for each job, set a due date, and mark it done.
+        </p>
       </div>
+      <section className="card section task-create">
+        <h2>Add a task</h2>
+        <p className="muted">
+          Choose an application, then add a follow-up, assessment, or interview
+          action.
+        </p>
+        <form onSubmit={addTask}>
+          <label>
+            Application
+            <select
+              required
+              value={appId}
+              onChange={(e) => setAppId(e.target.value)}
+            >
+              <option value="">Choose an application</option>
+              {apps.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.company} · {a.role}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Next action
+            <input
+              required
+              maxLength={200}
+              placeholder="e.g. Follow up with recruiter"
+              value={taskTitle}
+              onChange={(e) => setTaskTitle(e.target.value)}
+            />
+          </label>
+          <label>
+            Due date (optional)
+            <input
+              type="datetime-local"
+              value={due}
+              onChange={(e) => setDue(e.target.value)}
+            />
+          </label>
+          <button className="primary" disabled={saving || !apps.length}>
+            Add task
+          </button>
+        </form>
+        {!apps.length && !loading && (
+          <p className="muted">
+            Add an application first to plan its next step.
+          </p>
+        )}
+      </section>
+      {!done && suggestions.length > 0 && (
+        <section className="card section task-suggestions">
+          <h2>Suggested next steps</h2>
+          <p className="muted">
+            Based on your application stages. Add only the actions you want to
+            track.
+          </p>
+          {suggestions.map((s) => (
+            <div className="task-suggestion" key={s.application_id}>
+              <div>
+                <strong>{s.title}</strong>
+                <small>
+                  {s.company} · {s.role}
+                </small>
+              </div>
+              <button
+                className="secondary"
+                disabled={saving}
+                onClick={() => addSuggestion(s)}
+              >
+                Add to tasks
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
       <div className="task-hub-tabs">
         <button
           className={!done ? "active" : ""}
@@ -285,7 +419,7 @@ export function TaskHub({
         <div className="card section hub-empty">
           {done
             ? "No completed tasks yet."
-            : "You’re all caught up. Add a task inside any application."}
+            : "No open tasks. Add one above or choose a suggested next step."}
         </div>
       )}
     </>

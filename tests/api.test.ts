@@ -621,6 +621,52 @@ describe("account and application flows", () => {
       ),
     ).not.toContain(id);
   });
+  it("offers actionable tasks without repeating completed suggestions or leaking another user's jobs", async () => {
+    const owner = request.agent(app);
+    const other = request.agent(app);
+    await register(owner, {
+      email: `task-owner-${randomUUID()}@example.com`,
+      password: "a-long-test-password",
+    });
+    await register(other, {
+      email: `task-other-${randomUUID()}@example.com`,
+      password: "a-long-test-password",
+    });
+    const created = await post(owner, "/applications", {
+      company: "Next Step Co",
+      role: "Engineer",
+    });
+    const id = created.body.application.id;
+    expect(
+      (await other.get("/api/tasks/suggestions")).body.suggestions,
+    ).toHaveLength(0);
+    let suggestions = (await owner.get("/api/tasks/suggestions")).body
+      .suggestions;
+    expect(suggestions).toEqual([
+      expect.objectContaining({
+        application_id: id,
+        title: "Submit this application",
+      }),
+    ]);
+    await post(owner, "/applications/" + id + "/status", { status: "applied" });
+    suggestions = (await owner.get("/api/tasks/suggestions")).body.suggestions;
+    expect(suggestions[0].title).toBe("Follow up on application");
+    const task = await post(owner, `/applications/${id}/tasks`, {
+      title: suggestions[0].title,
+      dueAt: suggestions[0].due_at,
+    });
+    expect(task.status).toBe(201);
+    expect(
+      (await owner.get("/api/tasks/suggestions")).body.suggestions,
+    ).toHaveLength(0);
+    await owner
+      .patch(`/api/tasks/${task.body.task.id}`)
+      .set("Origin", origin)
+      .send({ done: true });
+    expect(
+      (await owner.get("/api/tasks/suggestions")).body.suggestions,
+    ).toHaveLength(0);
+  });
 });
 describe("email application import", () => {
   it("imports forwarded messages by delivery address, deduplicates retries and merges an extension capture", async () => {

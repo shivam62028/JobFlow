@@ -772,6 +772,36 @@ app.get(
   }),
 );
 app.get(
+  "/api/tasks/suggestions",
+  auth,
+  asyncRoute(async (req, res) => {
+    const result = await query(
+      `WITH candidates AS (
+        SELECT id,company,role,status,updated_at,
+          CASE status
+            WHEN 'saved' THEN 'Submit this application'
+            WHEN 'applied' THEN 'Follow up on application'
+            WHEN 'assessment' THEN 'Complete assessment'
+            WHEN 'interview' THEN 'Prepare for interview'
+            WHEN 'offer' THEN 'Review offer'
+          END AS title
+        FROM applications WHERE user_id=$1 AND status IN ('saved','applied','assessment','interview','offer')
+      )
+      SELECT c.id AS application_id,c.company,c.role,c.status,c.title,
+        CASE WHEN c.status='applied'
+          THEN greatest(c.updated_at+interval '7 days',now()+interval '1 day')
+          ELSE now()+interval '1 day' END AS due_at
+      FROM candidates c
+      WHERE NOT EXISTS (
+        SELECT 1 FROM tasks t WHERE t.application_id=c.id AND t.title=c.title
+      )
+      ORDER BY c.updated_at DESC LIMIT 8`,
+      [req.userId],
+    );
+    res.json({ suggestions: result.rows });
+  }),
+);
+app.get(
   "/api/applications/duplicates",
   auth,
   asyncRoute(async (req, res) => {
