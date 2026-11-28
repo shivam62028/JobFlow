@@ -333,11 +333,30 @@
   align-items: center;
   gap: 14px;
   min-height: 88px;
+  padding-block: 20px;
 }
 .landing-footer nav {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
+}
+.landing-footer-contact {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 14px;
+}
+.landing-footer-contact > span {
+  font-weight: 650;
+}
+.landing-footer nav a:hover {
+  color: var(--forest);
+  text-decoration: underline;
 }
 .public-policy-nav {
   display: flex;

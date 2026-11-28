@@ -193,6 +193,26 @@ export function Landing() {
           <a href="/terms">Terms of service</a>
           <a href="?auth=login">Sign in</a>
         </nav>
+        <div className="landing-footer-contact">
+          <span>Built by Shivam Kumar</span>
+          <nav aria-label="Developer contact">
+            <a
+              href="https://www.linkedin.com/in/shivam-kumar-a611a2290/"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              LinkedIn
+            </a>
+            <a
+              href="https://github.com/shivam62028/JobFlow"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              GitHub
+            </a>
+            <a href="mailto:shivamkumar620886@gmail.com">Email</a>
+          </nav>
+        </div>
       </footer>
     </div>
   );
