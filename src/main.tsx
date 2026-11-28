@@ -6,6 +6,7 @@ import { EmailImportPanel } from "./EmailImportPanel";
 import { ExtensionPanel } from "./ExtensionPanel";
 import { Icon } from "./Icon";
 import { Landing } from "./Landing";
+import { PublicPolicy } from "./PublicPolicy";
 import { Onboarding } from "./Onboarding";
 import { Board, TaskHub } from "./WorkspaceExtras";
 import {
@@ -1237,8 +1238,15 @@ function App() {
     </div>
   );
 }
+const publicPage = location.pathname.replace(/\/$/, "");
 createRoot(document.getElementById("app")!).render(
   <React.StrictMode>
-    <App />
+    {publicPage === "/privacy" ? (
+      <PublicPolicy kind="privacy" />
+    ) : publicPage === "/terms" ? (
+      <PublicPolicy kind="terms" />
+    ) : (
+      <App />
+    )}
   </React.StrictMode>,
 );

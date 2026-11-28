@@ -188,7 +188,11 @@ export function Landing() {
         <a href="/" className="landing-brand">
           <Brand />
         </a>
-        <a href="?auth=login">Sign in</a>
+        <nav aria-label="Footer">
+          <a href="/privacy">Privacy policy</a>
+          <a href="/terms">Terms of service</a>
+          <a href="?auth=login">Sign in</a>
+        </nav>
       </footer>
     </div>
   );

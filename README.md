@@ -134,3 +134,15 @@ To enable this option on a deployment:
 4. Use a test mailbox you control to connect, import a sample confirmation, and disconnect before enabling the option for other users.
 
 The integration requests [Gmail read-only access](https://developers.google.com/workspace/gmail/api/auth/scopes), which Google classifies as restricted. External test users typically need to reconnect after seven days. Public deployment with server-side Gmail processing requires Google's restricted-scope verification and security assessment unless an exception applies. JobFlow stores the connected address, sync state, an encrypted refresh token, and extracted import fields. It does not retain the full message body or attachments.
+
+### Public Gmail launch
+
+The Azure demo hostname supports the test flow. Google verifies production OAuth domains by DNS ownership. Use an owned, DNS-verifiable domain for the production app and serve the homepage, `/privacy`, `/terms`, and the OAuth callback on the production site. Do not list unrelated domains, old callback URLs, or origins on the production OAuth client.
+
+1. Point the production hostname to the deployment, verify HTTPS, update `APP_ORIGIN`, and add the new `https://<production-host>/api/account/gmail/callback` URI to the production client. Verify the Domain property in Google Search Console as a Google Cloud project owner.
+2. Enter the homepage, privacy policy, and terms URLs under Google Auth Platform → Branding. List only the Gmail read-only scope in Data Access unless additional scopes are actually used.
+3. Record a test using a dedicated inbox with fictional application data. Show the URL and client ID during the Google consent step, approval of the Gmail read permission, a confirmation appearing under **Recent imports** and in the tracker, and the disconnect flow. Upload the recording as unlisted and make its URL available to the reviewer.
+4. Use the Google Auth Platform Verification Center for brand and restricted-scope review. If Google directs you to a security assessment, complete it with a Google-approved assessor. Review current hosting and assessment costs before making spending commitments.
+5. After approval, verify on the production hostname with an account outside the test list. Confirm connection, import, and revocation. Keep the existing beta configuration separate if using a dedicated test project.
+
+**Scope justification for review:** JobFlow uses Gmail read-only access to search for job application confirmations and read candidate message bodies to extract the company and role for the user’s private tracker. Gmail metadata access cannot search with the API query used here or read message bodies. Write, send, and delete permissions are unnecessary. The application retains extracted fields and an encrypted refresh token for recurring import, and does not retain complete message bodies or attachments.

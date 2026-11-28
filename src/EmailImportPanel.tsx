@@ -100,6 +100,9 @@ export function EmailImportPanel({ onImported }: { onImported: () => void }) {
       </p>
       <div className="email-import-item">
         <h4>Gmail</h4>
+        <p className="muted">
+          <a href="/privacy">How JobFlow uses Gmail data</a>
+        </p>
         {gmail?.email ? (
           <>
             <p>Connected as {gmail.email}</p>
