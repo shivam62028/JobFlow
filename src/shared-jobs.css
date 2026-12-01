@@ -1,0 +1,35 @@
+.shared-job {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 1.25rem 0;
+  border-bottom: 1px solid var(--line, #dce5dd);
+}
+.shared-job:last-child {
+  border-bottom: 0;
+}
+.shared-job strong {
+  font-size: 1.05rem;
+}
+.shared-job p {
+  margin: 0.35rem 0;
+}
+.shared-job small {
+  color: #61716b;
+}
+.shared-job-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+.shared-job-actions a {
+  text-decoration: none;
+}
+@media (max-width: 700px) {
+  .shared-job {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

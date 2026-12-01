@@ -950,3 +950,65 @@ describe("Gmail connection", () => {
     }
   });
 });
+
+describe("shared jobs", () => {
+  it("shares only an applied job link with signed-in members and lets the owner remove it", async () => {
+    const owner = request.agent(app);
+    const reader = request.agent(app);
+    await register(owner, {
+      email: "share-owner-" + randomUUID() + "@example.com",
+      password: "long-share-test-password",
+    });
+    await register(reader, {
+      email: "share-reader-" + randomUUID() + "@example.com",
+      password: "long-share-test-password",
+    });
+    const created = await post(owner, "/applications", {
+      company: "Example Labs",
+      role: "Platform Engineer",
+      url: "https://jobs.example.com/platform",
+      notes: "Private interview notes",
+    });
+    const id = created.body.application.id;
+    expect((await post(owner, `/applications/${id}/share`, {})).status).toBe(
+      400,
+    );
+    await post(owner, `/applications/${id}/status`, { status: "applied" });
+    expect((await post(reader, `/applications/${id}/share`, {})).status).toBe(
+      404,
+    );
+    const shared = await post(owner, `/applications/${id}/share`, {});
+    expect(shared.status).toBe(201);
+    expect((await request(app).get("/api/shared-jobs")).status).toBe(401);
+    const listing = await reader.get("/api/shared-jobs");
+    const item = listing.body.jobs.find(
+      (job: { id: string }) => job.id === shared.body.id,
+    );
+    expect(item).toMatchObject({
+      company: "Example Labs",
+      role: "Platform Engineer",
+      url: "https://jobs.example.com/platform",
+      is_mine: false,
+    });
+    expect(JSON.stringify(item)).not.toContain("Private interview notes");
+    expect(
+      (
+        await reader
+          .delete(`/api/shared-jobs/${shared.body.id}`)
+          .set("Origin", origin)
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await owner
+          .delete(`/api/shared-jobs/${shared.body.id}`)
+          .set("Origin", origin)
+      ).status,
+    ).toBe(204);
+    expect(
+      (await reader.get("/api/shared-jobs")).body.jobs.some(
+        (job: { id: string }) => job.id === shared.body.id,
+      ),
+    ).toBe(false);
+  });
+});

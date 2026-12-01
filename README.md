@@ -1,6 +1,6 @@
 # Jobflow
 
-Jobflow is a multi-user job application tracker. Users can save opportunities, move them through stages on a pipeline board, star priorities, keep a status timeline, manage all tasks in one hub, search and filter, see analytics and follow-up suggestions, opt in to email reminders, export their data, and delete their account.
+Jobflow is a multi-user job application tracker. Users can save opportunities, move them through stages on a pipeline board, star priorities, keep a status timeline, manage all tasks in one hub, search and filter, see analytics and follow-up suggestions, opt in to email reminders, export their data, and delete their account. An applied job with a posting URL can be shared with other signed-in members from its application details. The Shared jobs area shows only the company, role, and posting link; the owner can remove a share at any time.
 
 ## Stack
 

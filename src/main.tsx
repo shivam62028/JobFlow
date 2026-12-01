@@ -4,6 +4,8 @@ import { api } from "./api";
 import { AdminActivity } from "./AdminActivity";
 import { AuthPage } from "./AuthPage";
 import { EmailImportPanel } from "./EmailImportPanel";
+import { SharedJobs } from "./SharedJobs";
+import "./shared-jobs.css";
 import { ExtensionPanel } from "./ExtensionPanel";
 import { Icon } from "./Icon";
 import { Landing } from "./Landing";
@@ -287,11 +289,19 @@ function App() {
       new URLSearchParams(location.search).get("reset"),
     );
   const [view, setView] = useState<
-      "overview" | "applications" | "board" | "tasks" | "account" | "admin"
+      | "overview"
+      | "applications"
+      | "board"
+      | "tasks"
+      | "shared"
+      | "account"
+      | "admin"
     >(() =>
-      new URLSearchParams(location.search).get("settings") === "email"
-        ? "account"
-        : "overview",
+      new URLSearchParams(location.search).has("shared")
+        ? "shared"
+        : new URLSearchParams(location.search).get("settings") === "email"
+          ? "account"
+          : "overview",
     ),
     [apps, setApps] = useState<Application[]>([]),
     [counts, setCounts] = useState<{ status: Status; count: number }[]>([]),
@@ -482,6 +492,25 @@ function App() {
       await open(selected.id);
       await refresh();
       setFeedback(`Moved to ${label(s)}`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function shareJob() {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("/applications/" + selected.id + "/share", "POST");
+      const link = location.origin + "/?auth=login&shared=1";
+      try {
+        await navigator.clipboard.writeText(link);
+        setFeedback("Shared with JobFlow members. Portal link copied.");
+      } catch {
+        setFeedback("Shared with JobFlow members. Find it under Shared jobs.");
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -688,6 +717,16 @@ function App() {
         >
           <Icon name="checklist" />
           <span>Tasks</span>
+        </button>
+        <button
+          className={"nav " + (view === "shared" ? "active" : "")}
+          onClick={() => {
+            setView("shared");
+            setSelected(null);
+            setCreating(false);
+          }}
+        >
+          <Icon name="briefcase" /> <span>Shared jobs</span>
         </button>
         <button
           className={"nav " + (view === "account" ? "active" : "")}
@@ -1021,6 +1060,16 @@ function App() {
                         )}
                       </dd>
                     </dl>
+                    {selected.url && selected.status !== "saved" && (
+                      <button
+                        className="secondary"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void shareJob()}
+                      >
+                        Share job with members
+                      </button>
+                    )}
                   </section>
                   <section className="card section">
                     <h3>Activity</h3>
@@ -1054,6 +1103,8 @@ function App() {
               onLogout={logout}
               onImported={refresh}
             />
+          ) : view === "shared" ? (
+            <SharedJobs />
           ) : view === "board" ? (
             <Board onOpen={open} onChanged={refresh} />
           ) : view === "tasks" ? (

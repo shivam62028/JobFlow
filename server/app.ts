@@ -191,6 +191,10 @@ function auditAction(method: string, path: string) {
     ];
   if (path === "/api/extension/capture")
     return ["extension.application_captured", "application"];
+  if (method === "POST" && /^\/api\/applications\/[^/]+\/share$/.test(path))
+    return ["job.shared", "shared_job"];
+  if (method === "DELETE" && /^\/api\/shared-jobs\/[^/]+$/.test(path))
+    return ["job.unshared", "shared_job"];
   if (/^\/api\/applications\/[^/]+\/status$/.test(path))
     return ["application.stage_changed", "application"];
   if (/^\/api\/applications\/[^/]+\/star$/.test(path))
@@ -944,6 +948,79 @@ app.get(
       ]),
     ]);
     res.json({ applications: result.rows, page, total: count.rows[0].total });
+  }),
+);
+app.get(
+  "/api/shared-jobs",
+  auth,
+  asyncRoute(async (req, res) => {
+    const result = await query(
+      `SELECT id,company,role,url,created_at,(user_id=$1) AS is_mine
+       FROM shared_jobs ORDER BY created_at DESC LIMIT 100`,
+      [req.userId],
+    );
+    res.set("Cache-Control", "no-store").json({ jobs: result.rows });
+  }),
+);
+app.post(
+  "/api/applications/:id/share",
+  auth,
+  asyncRoute(async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const application = await query(
+      "SELECT company,role,url,status FROM applications WHERE id=$1 AND user_id=$2",
+      [id, req.userId],
+    );
+    if (!application.rowCount) {
+      res.status(404).json({ error: "Application not found" });
+      return;
+    }
+    const job = application.rows[0];
+    if (job.status === "saved" || !job.url) {
+      res.status(400).json({
+        error:
+          "Mark this job as applied and add its job posting URL before sharing.",
+      });
+      return;
+    }
+    let address: URL;
+    try {
+      address = new URL(job.url);
+    } catch {
+      res.status(400).json({ error: "Add a valid job posting URL first." });
+      return;
+    }
+    if (
+      !["http:", "https:"].includes(address.protocol) ||
+      address.username ||
+      address.password
+    ) {
+      res.status(400).json({ error: "Add a valid job posting URL first." });
+      return;
+    }
+    const result = await query(
+      `INSERT INTO shared_jobs(application_id,user_id,company,role,url)
+       VALUES($1,$2,$3,$4,$5)
+       ON CONFLICT(application_id) DO UPDATE SET company=excluded.company,role=excluded.role,url=excluded.url
+       RETURNING id`,
+      [id, req.userId, job.company, job.role, address.href],
+    );
+    res.status(201).json({ id: result.rows[0].id });
+  }),
+);
+app.delete(
+  "/api/shared-jobs/:id",
+  auth,
+  asyncRoute(async (req, res) => {
+    const result = await query(
+      "DELETE FROM shared_jobs WHERE id=$1 AND user_id=$2",
+      [idSchema.parse(req.params.id), req.userId],
+    );
+    if (!result.rowCount) {
+      res.status(404).json({ error: "Shared job not found" });
+      return;
+    }
+    res.status(204).end();
   }),
 );
 app.get(

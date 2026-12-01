@@ -253,7 +253,12 @@ export function AuthPage({
             {registering ? "Already have an account?" : "New to JobFlow?"}{" "}
             <a
               className="link"
-              href={registering ? "?auth=login" : "?auth=register"}
+              href={
+                (registering ? "?auth=login" : "?auth=register") +
+                (new URLSearchParams(location.search).has("shared")
+                  ? "&shared=1"
+                  : "")
+              }
             >
               {registering ? "Sign in" : "Create account"}
             </a>
