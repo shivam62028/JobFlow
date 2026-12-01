@@ -36,7 +36,7 @@ const clean = (value: string) =>
 const digest = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 const confirmWording =
-  /\b(?:(?:thank(?:s| you) for applying|thank you for (?:submitting|your) application)|(?:your )?application (?:has been |was |successfully )?(?:received|submitted)|we(?:'ve| have)? received your application|application (?:submission )?confirmation)\b/i;
+  /\b(?:(?:thank(?:s| you) for applying|thank you for (?:submitting|your) application)|(?:your )?application (?:has been |was |successfully )?(?:received|submitted)|we(?:'ve| have)? received your application|application (?:submission )?confirmation|you(?:'ve| have) (?:successfully )?applied|(?:we|our team) (?:have )?(?:received|reviewing) your application)\b/i;
 const unrelatedSubject =
   /\b(interview|assessment|rejection|regret|declined|offer|withdrawn|not selected|status update|verify your email)\b/i;
 
@@ -73,6 +73,22 @@ function companyFromAcknowledgement(text: string, from: string) {
     return company;
 }
 
+function companyFromSender(from: string) {
+  const display = from.match(/^\s*"?([^"<]+?)"?\s*<[^<>]+>\s*$/)?.[1];
+  const name = display
+    ?.match(
+      /^(.+?)\s+(?:(?:talent acquisition|recruiting|recruitment|hiring|talent)(?:\s+team)?|careers|jobs|team)$/i,
+    )?.[1]
+    ?.trim();
+  return name &&
+    name.length <= 120 &&
+    !/^(?:no[ -]?reply|recruiting|recruitment|hiring|careers|jobs|team|hr|notifications)$/i.test(
+      name,
+    )
+    ? name
+    : undefined;
+}
+
 export function parseConfirmation(subject: string, text: string, from = "") {
   const normalized = subject.replace(/^(?:\s*(?:fwd?|re):)+\s*/i, "");
   const received = normalized.match(
@@ -105,12 +121,24 @@ export function parseConfirmation(subject: string, text: string, from = "") {
   const sentence = text.match(
     /\b(?:thanks|thank you) for applying (?:for|to) (?:the )?([^\r\n]{1,120}?) (?:position|role) at ([^\r\n!?]{1,120}?)(?:[.!?](?=\s|$)|\r?\n|$)/i,
   );
+  const subjectCompany = normalized.match(
+    /^(?:thank(?:s| you) for applying to|your application to)\s+(.{2,120}?)[.!]?$/i,
+  )?.[1];
+  const applicationSentence = text.match(
+    /\b(?:your application|you applied|thank(?:s| you) for applying)\s+(?:for|to)\s+(?:the\s+)?([^\r\n.!?]{2,120}?)\s+(?:position|role|job)\s+(?:at|with)\s+([^\r\n.!?]{2,120}?)(?:[.!?](?=\s|$)|\r?\n|$)/i,
+  );
+  const bodyRole = text.match(
+    /\b(?:your application|you applied|thank(?:s| you) for applying)\s+for\s+(?:the\s+)?([^\r\n.!?]{2,120}?)\s+(?:position|role|job)\b/i,
+  )?.[1];
   const company =
     read("company", "company name", "employer") ||
     title?.[2] ||
     sentence?.[2] ||
+    applicationSentence?.[2] ||
     (structured ? pipeCompany : undefined) ||
-    (received ? companyFromAcknowledgement(text, from) : undefined);
+    subjectCompany ||
+    companyFromAcknowledgement(text, from) ||
+    companyFromSender(from);
   const role =
     read(
       "job title",
@@ -123,6 +151,8 @@ export function parseConfirmation(subject: string, text: string, from = "") {
     ) ||
     title?.[1] ||
     sentence?.[1] ||
+    applicationSentence?.[1] ||
+    bodyRole ||
     (structured ? pipeRole : undefined) ||
     received?.[1];
   return {

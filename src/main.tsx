@@ -381,6 +381,13 @@ function App() {
   }, [user, search, filter, page, starredOnly, view]);
   useEffect(() => {
     if (!user) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void refresh();
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [user, search, filter, page, starredOnly, view]);
+  useEffect(() => {
+    if (!user) return;
     void api("/activity", "POST", {
       page: selected ? "application-detail" : view,
     }).catch(() => {});

@@ -838,7 +838,9 @@ describe("Gmail connection", () => {
           return Response.json({ emailAddress: mailbox });
         if (address.pathname.endsWith("/messages")) {
           const search = address.searchParams.get("q")!;
-          expect(search).toContain("subject:(application received)");
+          expect(search).toContain(
+            "{application applying applied candidature}",
+          );
           expect(search).not.toContain("pageToken");
           const start = Number(search.match(/after:(\d+)/)?.[1]);
           expect(Date.now() / 1000 - start).toBeGreaterThan(6 * 86400);
@@ -931,7 +933,7 @@ describe("Gmail connection", () => {
         [userId],
       );
       expect(retried.rows[0]).toEqual({
-        confirmation_scan_version: 1,
+        confirmation_scan_version: 2,
         page_token: null,
       });
       const disconnected = await agent

@@ -32,8 +32,10 @@ const cookieOptions = {
 const secret = () => randomBytes(32).toString("base64url");
 const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
+// Gmail search is only a candidate filter. parseConfirmation rejects job alerts and
+// other messages that do not acknowledge an actual application.
 const confirmationQuery =
-  '{"thank you for applying" "thanks for applying" "application received" "received your application" "application confirmation" "application has been received" "application has been submitted" "thank you for your application" "thank you for submitting your application" subject:(application received) subject:(application submitted)} -in:sent -in:drafts';
+  "{application applying applied candidature} -in:sent -in:drafts";
 type Connection = {
   id: string;
   user_id: string;
@@ -375,13 +377,21 @@ async function syncPage(connection: Connection) {
 export async function runGmailSync() {
   if (!available) return;
   const { rows } = await query(
-    "UPDATE gmail_connections SET cursor_at=CASE WHEN confirmation_scan_version=0 THEN LEAST(cursor_at,now()-interval '7 days') ELSE cursor_at END,page_token=CASE WHEN confirmation_scan_version=0 THEN NULL ELSE page_token END,scan_until=CASE WHEN confirmation_scan_version=0 THEN NULL ELSE scan_until END,confirmation_scan_version=1,sync_after=now()+interval '10 minutes' WHERE id=(SELECT id FROM gmail_connections WHERE sync_after<=now() AND sync_error IS DISTINCT FROM 'reconnect' ORDER BY sync_after LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *",
+    "UPDATE gmail_connections SET cursor_at=CASE WHEN confirmation_scan_version<2 THEN LEAST(cursor_at,now()-interval '7 days') ELSE cursor_at END,page_token=CASE WHEN confirmation_scan_version<2 THEN NULL ELSE page_token END,scan_until=CASE WHEN confirmation_scan_version<2 THEN NULL ELSE scan_until END,confirmation_scan_version=2,sync_after=now()+interval '10 minutes' WHERE id=(SELECT id FROM gmail_connections WHERE sync_after<=now() AND sync_error IS DISTINCT FROM 'reconnect' ORDER BY sync_after LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *",
   );
   const connection: Connection | undefined = rows[0];
   if (!connection) return;
   try {
     await syncPage(connection);
   } catch (e) {
+    console.error(
+      "Gmail sync failed",
+      e instanceof GoogleFailure
+        ? `Google HTTP ${e.status ?? "token"}`
+        : e instanceof Error
+          ? e.name
+          : "unknown",
+    );
     await query(
       "UPDATE gmail_connections SET sync_error=$2,sync_after=now()+interval '5 minutes',page_token=NULL,scan_until=NULL WHERE id=$1",
       [
